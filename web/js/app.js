@@ -19,6 +19,10 @@ class DustyApp {
     this.activeVariable = null;
     this.autoModelMode = false;
     this.tourScope = "standard"; // "standard" | "radionuclide" | null
+    this.isModelCatalogOpen = false;
+    this._modelGroups = [];
+    this._renderedBarModelId = null;
+    this._renderedInlineCap = -1;
 
     this._autoEvalTimer = null;
     this._isProgrammaticMove = false;
@@ -51,7 +55,9 @@ class DustyApp {
 
     this.dom = {
       cycleSelect: document.getElementById("cycle-select"),
+      modelSelectorWrap: document.querySelector(".model-selector-wrap"),
       modelSelectorBar: document.getElementById("model-selector-bar"),
+      modelCatalogPopover: document.getElementById("model-catalog-popover"),
       modelTourBtn: document.getElementById("btn-model-tour"),
       modelAutoBtn: document.getElementById("btn-model-auto"),
       modelPillsList: document.getElementById("model-pills-list"),
@@ -85,6 +91,13 @@ class DustyApp {
       validTime: document.getElementById("scrub-valid-time"),
       leadTime: document.getElementById("scrub-lead-time"),
       loopBtn: document.getElementById("btn-loop-mode"),
+      speedControlWrap: document.getElementById("speed-control-wrap"),
+      speedDownBtn: document.getElementById("btn-speed-down"),
+      speedBadgeBtn: document.getElementById("btn-speed-badge"),
+      speedUpBtn: document.getElementById("btn-speed-up"),
+      speedPopover: document.getElementById("speed-popover"),
+      speedPresets: document.getElementById("speed-presets"),
+      speedFpsHint: document.getElementById("speed-fps-hint"),
       fpsSlider: document.getElementById("fps-slider"),
       fpsValue: document.getElementById("fps-value"),
       // Settings panel
@@ -363,6 +376,7 @@ class DustyApp {
     }
     this._preloadedNextTourKey = null;
     this._hideTourStageBanner();
+    this.closeModelCatalog();
 
     cycle.models = this._normalizeCycleModels(cycle);
     this.activeCycle = cycle;
@@ -680,114 +694,254 @@ class DustyApp {
     return groups;
   }
 
-  _populateModels(models) {
+  _getCompactRes(model) {
+    const raw = (model && model.badge) || this._formatGridSpacing(model && model.resolution_m) || "";
+    return String(raw).replace(/\s+(km|m)\b/gi, "$1").trim();
+  }
+
+  _getCleanModelLabel(model) {
+    const fam = this._getModelFamilyMeta(model);
+    const fullRes = String((model && model.badge) || this._formatGridSpacing(model && model.resolution_m) || "");
+    const res = this._getCompactRes({ resolution_m: model && model.resolution_m, badge: fullRes });
+
+    if (fam.key === "wrf") return { name: "WRF", res };
+    if (fam.key === "icon") return { name: "ICON", res };
+    if (fam.key === "palm") return { name: "PALM", res };
+    if (fam.key === "cams") return { name: "CAMS", res };
+    if (fam.key === "radionuclide") {
+      const rawName = String((model && model.name) || (model && model.id) || "");
+      const site = rawName.includes("—")
+        ? rawName.split("—")[1].replace(/\(.*?\)/g, "").trim()
+        : rawName.replace(/radionuclide/gi, "").replace(/\(.*?\)/g, "").trim();
+      return { name: site || "RN", res };
+    }
+    const shortName = String((model && model.short_name) || (model && model.name) || "Model")
+      .replace(/\(.*?\)/g, "")
+      .trim();
+    return { name: shortName, res };
+  }
+
+  _getDefaultSpeedForModel(model) {
+    const fam = String((model && model.model_family) || "").toLowerCase();
+    const resM = Number(model && model.resolution_m);
+    if (fam === "palm" || (Number.isFinite(resM) && resM > 0 && resM <= 500)) {
+      return 1.0;
+    }
+    return 6.0;
+  }
+
+  _getInlineModelCapacity() {
+    const vw = window.innerWidth || 1280;
+    if (vw >= 1360) return 4;
+    if (vw >= 1060) return 3;
+    if (vw >= 820) return 2;
+    return 1;
+  }
+
+  _getOrderedModelsSplit() {
+    const groups = this._modelGroups || [];
+    const stdModels = [];
+    const rnGroups = [];
+    groups.forEach((g) => {
+      if (g.meta.key === "radionuclide") {
+        rnGroups.push(g);
+      } else {
+        stdModels.push(...g.models);
+      }
+    });
+    const rnModels = rnGroups.flatMap((g) => g.models);
+    return { stdModels, rnModels, rnGroup: rnGroups[0] || null, allModels: [...stdModels, ...rnModels] };
+  }
+
+  openModelCatalog() {
+    if (!this.dom.modelCatalogPopover || this._modelGroups.length === 0) return;
+    this.isModelCatalogOpen = true;
+    this._clearDomainPreview();
+    this._renderModelCatalog();
+    this.dom.modelCatalogPopover.hidden = false;
+    this._syncModelSelectorUI();
+  }
+
+  closeModelCatalog() {
+    if (!this.isModelCatalogOpen && (!this.dom.modelCatalogPopover || this.dom.modelCatalogPopover.hidden)) {
+      return;
+    }
+    this.isModelCatalogOpen = false;
+    if (this.dom.modelCatalogPopover) {
+      this.dom.modelCatalogPopover.hidden = true;
+    }
+    this._clearDomainPreview();
+    const trig = document.getElementById("btn-model-catalog");
+    if (trig) trig.setAttribute("aria-expanded", "false");
+  }
+
+  toggleModelCatalog() {
+    if (this.isModelCatalogOpen) {
+      this.closeModelCatalog();
+    } else {
+      this.openModelCatalog();
+    }
+  }
+
+  _selectModelFromUI(model, { closeCatalog = true } = {}) {
+    this.disableTourMode("model-pill");
+    this.autoModelMode = false;
+    if (closeCatalog) {
+      this.closeModelCatalog();
+    }
+    this._syncModelSelectorUI();
+    const needsFit =
+      !this._isModelVisibleInViewport(model) ||
+      this._getModelViewportFraction(model) < 0.05;
+    this.selectModel(model.id, { fromAuto: false, fitView: needsFit });
+  }
+
+  _createModelChipButton(_group, m, { closeCatalog = false } = {}) {
+    const fam = this._getModelFamilyMeta(m);
+    const { name, res } = this._getCleanModelLabel(m);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "windy-model-pill model-res-btn";
+    btn.dataset.modelId = m.id;
+    btn.dataset.family = fam.key;
+    btn.style.setProperty("--family-color", fam.color);
+    btn.innerHTML = `<span class="wm-name">${this._escapeHtml(name)}</span>${
+      res ? `<span class="wm-res">${this._escapeHtml(res)}</span>` : ""
+    }`;
+    btn.title = m.name || `${name} ${res}`;
+
+    const showModelPreview = () => {
+      this._showDomainPreview({
+        mode: "model",
+        familyMeta: fam,
+        models: [m],
+      });
+    };
+    btn.addEventListener("mouseenter", showModelPreview);
+    btn.addEventListener("focus", showModelPreview);
+    btn.addEventListener("click", () => this._selectModelFromUI(m, { closeCatalog }));
+    return btn;
+  }
+
+  _createRnDemoButton(group, { closeCatalog = false } = {}) {
+    const rnTourBtn = document.createElement("button");
+    rnTourBtn.type = "button";
+    rnTourBtn.className = "windy-model-pill model-rn-tour-btn";
+    rnTourBtn.dataset.family = "radionuclide";
+    rnTourBtn.textContent = "☢ Demo";
+    rnTourBtn.title = "Cycle radionuclide scenarios";
+    const showRnTourPreview = () => {
+      this._showDomainPreview({
+        mode: "rn-tour",
+        familyMeta: group.meta,
+        models: this._getTourPlaylist("radionuclide"),
+      });
+    };
+    rnTourBtn.addEventListener("mouseenter", showRnTourPreview);
+    rnTourBtn.addEventListener("focus", showRnTourPreview);
+    rnTourBtn.addEventListener("click", () => {
+      if (closeCatalog) this.closeModelCatalog();
+      if (this.tourScope === "radionuclide") {
+        this.disableTourMode("rn-demo-btn");
+      } else {
+        this.enableTourMode("radionuclide", { restartFromFirst: false });
+      }
+    });
+    return rnTourBtn;
+  }
+
+  _renderCompactModelBar() {
     if (!this.dom.modelPillsList) return;
     this.dom.modelPillsList.innerHTML = "";
-    this._clearDomainPreview();
+    const { stdModels, allModels } = this._getOrderedModelsSplit();
+    if (allModels.length === 0) return;
 
-    const groups = this._groupModelsByFamily(models);
-    groups.forEach((group) => {
-      const wrap = document.createElement("div");
-      wrap.className = "model-family-group";
-      wrap.dataset.family = group.meta.key;
-      wrap.style.setProperty("--family-color", group.meta.color);
+    const maxInline = this._getInlineModelCapacity();
+    this._renderedInlineCap = maxInline;
+    this._renderedBarModelId = this.activeModel ? this.activeModel.id : null;
 
-      const famBtn = document.createElement("button");
-      famBtn.type = "button";
-      famBtn.className = "model-family-btn";
-      famBtn.title = `${group.meta.label} (${group.models.map((m) => m.badge).join(" / ")}) — hover to preview domains, click to select or cycle`;
-      famBtn.innerHTML = `<span class="model-family-dot"></span><span class="model-family-name">${this._escapeHtml(group.meta.label)}</span>`;
-
-      const showFamPreview = () => {
-        this._showDomainPreview({
-          mode: "family",
-          familyMeta: group.meta,
-          models: group.models,
-        });
-      };
-      famBtn.addEventListener("mouseenter", showFamPreview);
-      famBtn.addEventListener("focus", showFamPreview);
-      famBtn.addEventListener("click", () => {
-        this.disableTourMode("family-btn");
-        this.autoModelMode = false;
-        const currIdx = this.activeModel ? group.models.findIndex((m) => m.id === this.activeModel.id) : -1;
-        let targetModel;
-        if (currIdx >= 0 && group.models.length > 1) {
-          targetModel = group.models[(currIdx + 1) % group.models.length];
-        } else {
-          targetModel = group.models.find((m) => this._isModelVisibleInViewport(m)) || group.models[0];
-        }
-        const needsFit =
-          !this._isModelVisibleInViewport(targetModel) ||
-          this._getModelViewportFraction(targetModel) < 0.05;
-        this.selectModel(targetModel.id, { fromAuto: false, fitView: needsFit });
-      });
-      wrap.appendChild(famBtn);
-
-      const resList = document.createElement("div");
-      resList.className = "model-res-list";
-
-      if (group.meta.key === "radionuclide" && group.models.length > 0) {
-        const rnTourBtn = document.createElement("button");
-        rnTourBtn.type = "button";
-        rnTourBtn.className = "model-pill model-rn-tour-btn";
-        rnTourBtn.dataset.family = "radionuclide";
-        rnTourBtn.textContent = "▶ Demo";
-        rnTourBtn.title = "Cycle through radionuclide dispersion scenarios separately from the main tour";
-        const showRnTourPreview = () => {
-          this._showDomainPreview({
-            mode: "rn-tour",
-            familyMeta: group.meta,
-            models: this._getTourPlaylist("radionuclide"),
-          });
-        };
-        rnTourBtn.addEventListener("mouseenter", showRnTourPreview);
-        rnTourBtn.addEventListener("focus", showRnTourPreview);
-        rnTourBtn.addEventListener("click", () => {
-          if (this.tourScope === "radionuclide") {
-            this.disableTourMode("rn-demo-btn");
-          } else {
-            this.enableTourMode("radionuclide", { restartFromFirst: false });
-          }
-        });
-        resList.appendChild(rnTourBtn);
+    const pool = stdModels.length > 0 ? stdModels : allModels;
+    const inlineModels = pool.slice(0, maxInline);
+    if (
+      this.activeModel &&
+      !inlineModels.some((m) => m.id === this.activeModel.id)
+    ) {
+      if (inlineModels.length > 0) {
+        inlineModels[inlineModels.length - 1] = this.activeModel;
+      } else {
+        inlineModels.push(this.activeModel);
       }
+    }
 
-      group.models.forEach((m) => {
-        const chipLabel = group.chipLabels.get(m.id) || m.badge || m.short_name || m.id;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "model-pill model-res-btn";
-        btn.dataset.modelId = m.id;
-        btn.dataset.family = group.meta.key;
-        btn.textContent = chipLabel;
-        btn.title = `${m.name} (${(m.timesteps || []).length} steps)`;
-
-        const showModelPreview = () => {
-          this._showDomainPreview({
-            mode: "model",
-            familyMeta: group.meta,
-            models: [m],
-          });
-        };
-        btn.addEventListener("mouseenter", showModelPreview);
-        btn.addEventListener("focus", showModelPreview);
-        btn.addEventListener("click", () => {
-          this.disableTourMode("model-pill");
-          this.autoModelMode = false;
-          this._syncModelSelectorUI();
-          const needsFit =
-            !this._isModelVisibleInViewport(m) ||
-            this._getModelViewportFraction(m) < 0.05;
-          this.selectModel(m.id, { fromAuto: false, fitView: needsFit });
-        });
-        resList.appendChild(btn);
-      });
-
-      wrap.appendChild(resList);
-      this.dom.modelPillsList.appendChild(wrap);
+    inlineModels.forEach((m) => {
+      this.dom.modelPillsList.appendChild(
+        this._createModelChipButton(null, m, { closeCatalog: false })
+      );
     });
 
+    const hiddenCount = Math.max(0, allModels.length - inlineModels.length);
+    if (hiddenCount > 0) {
+      const moreBtn = document.createElement("button");
+      moreBtn.id = "btn-model-catalog";
+      moreBtn.type = "button";
+      moreBtn.className = "windy-more-btn";
+      moreBtn.setAttribute("aria-haspopup", "dialog");
+      moreBtn.setAttribute("aria-expanded", this.isModelCatalogOpen ? "true" : "false");
+      moreBtn.textContent = `${hiddenCount} more…`;
+      moreBtn.title = `Show all ${allModels.length} models`;
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleModelCatalog();
+      });
+      this.dom.modelPillsList.appendChild(moreBtn);
+    }
+  }
+
+  _renderModelCatalog() {
+    const pop = this.dom.modelCatalogPopover;
+    if (!pop) return;
+    pop.innerHTML = "";
+    const { stdModels, rnModels, rnGroup } = this._getOrderedModelsSplit();
+
+    if (stdModels.length > 0) {
+      const grid = document.createElement("div");
+      grid.className = "windy-catalog-grid";
+      stdModels.forEach((m) => {
+        grid.appendChild(this._createModelChipButton(null, m, { closeCatalog: true }));
+      });
+      pop.appendChild(grid);
+    }
+
+    if (rnModels.length > 0) {
+      if (stdModels.length > 0) {
+        const div = document.createElement("div");
+        div.className = "windy-catalog-divider";
+        pop.appendChild(div);
+      }
+      const rnGrid = document.createElement("div");
+      rnGrid.className = "windy-catalog-grid";
+      if (rnGroup) {
+        rnGrid.appendChild(this._createRnDemoButton(rnGroup, { closeCatalog: true }));
+      }
+      rnModels.forEach((m) => {
+        rnGrid.appendChild(this._createModelChipButton(rnGroup, m, { closeCatalog: true }));
+      });
+      pop.appendChild(rnGrid);
+    }
+
+    pop.addEventListener("mouseleave", () => {
+      this._clearDomainPreview();
+    });
+  }
+
+  _populateModels(models) {
+    if (!this.dom.modelPillsList) return;
+    this._clearDomainPreview();
+    this._modelGroups = this._groupModelsByFamily(models);
+    this._renderedBarModelId = null;
+    this._renderedInlineCap = -1;
+    this._renderCompactModelBar();
+    this._renderModelCatalog();
     this._syncModelSelectorUI();
   }
 
@@ -808,29 +962,41 @@ class DustyApp {
 
     const currentTs = this.timeline ? this.timeline.getCurrentTimestep() : null;
     const currentMs = currentTs ? Date.parse(currentTs.valid_time) : Number.NaN;
-    const activeFamily = this.activeModel ? this._getModelFamilyMeta(this.activeModel).key : null;
+    const activeId = this.activeModel ? this.activeModel.id : null;
 
-    this.dom.modelPillsList.querySelectorAll(".model-family-group").forEach((grp) => {
-      grp.classList.toggle("active-family", Boolean(activeFamily && grp.dataset.family === activeFamily));
-    });
+    if (
+      activeId !== this._renderedBarModelId ||
+      this._getInlineModelCapacity() !== this._renderedInlineCap
+    ) {
+      this._renderCompactModelBar();
+    }
 
-    this.dom.modelPillsList.querySelectorAll(".model-rn-tour-btn").forEach((btn) => {
-      btn.classList.toggle("active", this.tourScope === "radionuclide");
-    });
+    const trig = document.getElementById("btn-model-catalog");
+    if (trig) {
+      trig.setAttribute("aria-expanded", this.isModelCatalogOpen ? "true" : "false");
+      trig.classList.toggle("open", this.isModelCatalogOpen);
+    }
 
-    this.dom.modelPillsList.querySelectorAll(".model-res-btn").forEach((btn) => {
-      const mid = btn.dataset.modelId;
-      const m = this.activeCycle.models.find((item) => item.id === mid);
-      const isActive = this.activeModel && this.activeModel.id === mid;
-      btn.classList.toggle("active", Boolean(isActive));
+    const containers = [this.dom.modelPillsList, this.dom.modelCatalogPopover].filter(Boolean);
+    containers.forEach((root) => {
+      root.querySelectorAll(".model-rn-tour-btn").forEach((btn) => {
+        btn.classList.toggle("active", this.tourScope === "radionuclide");
+      });
 
-      let outOfRange = false;
-      if (m && m.timesteps && m.timesteps.length > 0 && !Number.isNaN(currentMs)) {
-        const t0 = Date.parse(m.timesteps[0].valid_time);
-        const t1 = Date.parse(m.timesteps[m.timesteps.length - 1].valid_time);
-        outOfRange = currentMs < t0 - 1800 * 1000 || currentMs > t1 + 1800 * 1000;
-      }
-      btn.classList.toggle("out-of-range", outOfRange && !isActive);
+      root.querySelectorAll(".model-res-btn").forEach((btn) => {
+        const mid = btn.dataset.modelId;
+        const m = this.activeCycle.models.find((item) => item.id === mid);
+        const isActive = Boolean(activeId && activeId === mid);
+        btn.classList.toggle("active", isActive);
+
+        let outOfRange = false;
+        if (m && m.timesteps && m.timesteps.length > 0 && !Number.isNaN(currentMs)) {
+          const t0 = Date.parse(m.timesteps[0].valid_time);
+          const t1 = Date.parse(m.timesteps[m.timesteps.length - 1].valid_time);
+          outOfRange = currentMs < t0 - 1800 * 1000 || currentMs > t1 + 1800 * 1000;
+        }
+        btn.classList.toggle("out-of-range", outOfRange && !isActive);
+      });
     });
 
     if (this._previewState) {
@@ -946,6 +1112,7 @@ class DustyApp {
     }
 
     this.timeline.setTimesteps(model.timesteps || [], false, this.activeCycle.init_time);
+    this.timeline.setAutoDefaultSpeed(this._getDefaultSpeedForModel(model));
     if (resetTimelineToStart) {
       this.timeline.goTo(0, false);
     } else if (targetUtc) {
@@ -1044,60 +1211,21 @@ class DustyApp {
     const state = this._previewState;
     if (!state) return;
 
-    const map = this.mapEngine ? this.mapEngine.map : null;
     const models = state.models || [];
     const isMulti = models.length > 1;
     const previewItems = [];
-    const tagFragments = [];
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
 
     models.forEach((m) => {
       if (!m || !m.grid) return;
       const g = m.grid;
       const fam = this._getModelFamilyMeta(m);
-      let pxSpan = 999;
-      let isInView = true;
-
-      if (map && typeof map.project === "function") {
-        const pNW = map.project([g.lon_min, g.lat_max]);
-        const pSE = map.project([g.lon_max, g.lat_min]);
-        const pMid = map.project([0.5 * (g.lon_min + g.lon_max), 0.5 * (g.lat_min + g.lat_max)]);
-        const boxW = Math.abs(pSE.x - pNW.x);
-        const boxH = Math.abs(pSE.y - pNW.y);
-        pxSpan = Math.max(boxW, boxH);
-
-        const minX = Math.min(pNW.x, pSE.x);
-        const maxX = Math.max(pNW.x, pSE.x);
-        const minY = Math.min(pNW.y, pSE.y);
-        const maxY = Math.max(pNW.y, pSE.y);
-        isInView = maxX >= 0 && minX <= vw && maxY >= 0 && minY <= vh;
-
-        if (isInView) {
-          const isSmall = pxSpan < 90;
-          const anchorX = isSmall ? pMid.x : Math.min(pNW.x, pSE.x) + 8;
-          const anchorY = isSmall ? pMid.y - 16 : Math.min(pNW.y, pSE.y) + 8;
-          const clampedX = Math.max(24, Math.min(vw - 24, anchorX));
-          const clampedY = Math.max(66, Math.min(vh - 135, anchorY));
-          const alignClass = isSmall ? " centered" : "";
-          const badgeText = this._escapeHtml(m.badge || this._formatGridSpacing(m.resolution_m));
-          const tagText =
-            state.mode === "auto" || state.mode === "model" || state.mode === "tour" || state.mode === "rn-tour"
-              ? `${this._escapeHtml(fam.label)} · ${badgeText}`
-              : badgeText;
-          tagFragments.push(
-            `<div class="domain-map-tag${alignClass}" style="left:${clampedX.toFixed(1)}px;top:${clampedY.toFixed(1)}px;--tag-color:${fam.color};">${tagText}</div>`
-          );
-        }
-      }
-
       previewItems.push({
         gridMeta: g,
         lineColor: fam.color,
         fillColor: isMulti ? "rgba(15, 23, 42, 0.04)" : fam.fill,
         glowColor: fam.glow,
-        lineWidth: isMulti ? 1.9 : 2.5,
-        glowWidth: isMulti ? 5.0 : 7.0,
+        lineWidth: isMulti ? 1.8 : 2.4,
+        glowWidth: isMulti ? 4.5 : 6.5,
       });
     });
 
@@ -1105,104 +1233,11 @@ class DustyApp {
       this.scalarLayer.setPreviewDomains(previewItems);
     }
     if (this.dom.domainPreviewOverlay) {
-      this.dom.domainPreviewOverlay.innerHTML = tagFragments.join("");
+      this.dom.domainPreviewOverlay.innerHTML = "";
     }
-
-    const card = this.dom.domainPreviewCard;
-    if (!card) return;
-
-    if (state.mode === "tour" || state.mode === "rn-tour") {
-      const isRnDemo = state.mode === "rn-tour";
-      const chips = models
-        .map((m, i) => {
-          const fam = this._getModelFamilyMeta(m);
-          const isAct = this.activeModel && this.activeModel.id === m.id;
-          return `<span class="preview-chip${isAct ? " is-active" : ""}"><span class="model-family-dot" style="background:${fam.color};color:${fam.color};"></span>${i + 1}. ${this._escapeHtml(fam.label)} ${this._escapeHtml(m.badge)}</span>`;
-        })
-        .join("");
-      card.style.setProperty("--preview-color", isRnDemo ? "#f43f5e" : "#38bdf8");
-      card.innerHTML = `
-        <div class="preview-card-head">
-          <span class="preview-card-title">${isRnDemo ? "☢️ Radionuclide Scenario Demo" : "🎬 Presentation Tour Sequence"}</span>
-          <span class="preview-card-sub">${models.length} model${models.length === 1 ? "" : "s"} &middot; plays &amp; cycles smoothly</span>
-        </div>
-        <div class="preview-card-specs">${chips}</div>
-      `;
-      card.hidden = false;
-      return;
+    if (this.dom.domainPreviewCard) {
+      this.dom.domainPreviewCard.hidden = true;
     }
-
-    if (state.mode === "auto") {
-      const countsByFam = this._groupModelsByFamily(models)
-        .map(
-          (grp) =>
-            `<span class="preview-chip"><span class="model-family-dot" style="background:${grp.meta.color};color:${grp.meta.color};"></span>${this._escapeHtml(grp.meta.label)}: ${grp.models.map((m) => this._escapeHtml(m.badge)).join(" / ")}</span>`
-        )
-        .join("");
-      card.style.setProperty("--preview-color", "#10b981");
-      card.innerHTML = `
-        <div class="preview-card-head">
-          <span class="preview-card-title">&#x2728; Auto Multi-Scale Switching</span>
-          <span class="preview-card-sub">${models.length} domains active by zoom</span>
-        </div>
-        <div class="preview-card-specs">${countsByFam}</div>
-      `;
-      card.hidden = false;
-      return;
-    }
-
-    if (state.mode === "family") {
-      const fam = state.familyMeta || this._getModelFamilyMeta(models[0]);
-      const chips = models
-        .map((m) => {
-          const g = m.grid || {};
-          const dims = g.nx && g.ny ? ` (${g.nx}&times;${g.ny})` : "";
-          const isAct = this.activeModel && this.activeModel.id === m.id;
-          return `<span class="preview-chip${isAct ? " is-active" : ""}">${this._escapeHtml(m.badge)}${dims}</span>`;
-        })
-        .join("");
-      card.style.setProperty("--preview-color", fam.color);
-      card.innerHTML = `
-        <div class="preview-card-head">
-          <span class="preview-card-title"><span class="model-family-dot" style="background:${fam.color};color:${fam.color};"></span>${this._escapeHtml(fam.label)}</span>
-          <span class="preview-card-sub">${models.length} domain${models.length === 1 ? "" : "s"} &middot; click to cycle</span>
-        </div>
-        <div class="preview-card-specs">${chips}</div>
-      `;
-      card.hidden = false;
-      return;
-    }
-
-    const m = models[0];
-    const fam = state.familyMeta || this._getModelFamilyMeta(m);
-    const g = m.grid || {};
-    const stepStr = this._formatGridSpacing(g.dx_m || m.resolution_m);
-    const boundsStr =
-      Number.isFinite(Number(g.lon_min)) && Number.isFinite(Number(g.lat_min))
-        ? `${Number(g.lon_min).toFixed(2)}&deg;&ndash;${Number(g.lon_max).toFixed(2)}&deg;E, ${Number(g.lat_min).toFixed(2)}&deg;&ndash;${Number(g.lat_max).toFixed(2)}&deg;N`
-        : "";
-    const dimsStr = g.nx && g.ny ? `${g.nx}&times;${g.ny}` : "";
-    const stepsCount = (m.timesteps || []).length;
-    const isAct = this.activeModel && this.activeModel.id === m.id;
-    const offScreen = this._getModelViewportFraction(m) <= 0.0;
-    const urbanTag = m.buildings_3d ? `<span class="preview-tag">3D Urban</span>` : "";
-    const activeTag = isAct ? `<span class="preview-tag is-active">Active</span>` : "";
-    const flyNote = offScreen ? `<span class="preview-tag is-warn">Click to center</span>` : "";
-
-    card.style.setProperty("--preview-color", fam.color);
-    card.innerHTML = `
-      <div class="preview-card-head">
-        <span class="preview-card-title"><span class="model-family-dot" style="background:${fam.color};color:${fam.color};"></span>${this._escapeHtml(m.name)}</span>
-        <span class="preview-card-badges">${activeTag}${urbanTag}${flyNote}</span>
-      </div>
-      <div class="preview-card-specs">
-        ${dimsStr ? `<span>${dimsStr} grid</span>` : ""}
-        ${stepStr ? `<span>&Delta;x ${this._escapeHtml(stepStr)}</span>` : ""}
-        ${boundsStr ? `<span>${boundsStr}</span>` : ""}
-        <span>${stepsCount} step${stepsCount === 1 ? "" : "s"}</span>
-      </div>
-    `;
-    card.hidden = false;
   }
 
   _isModelTemporallyValid(model, utcIso) {
@@ -1677,6 +1712,7 @@ class DustyApp {
 
     if (this.dom.modelTourBtn) {
       this.dom.modelTourBtn.addEventListener("click", () => {
+        this.closeModelCatalog();
         if (this.tourScope === "standard") {
           this.disableTourMode("tour-btn");
         } else {
@@ -1684,7 +1720,7 @@ class DustyApp {
         }
       });
       const showTourPreview = () => {
-        if (!this.activeCycle || !this.activeCycle.models) return;
+        if (this.isModelCatalogOpen || !this.activeCycle || !this.activeCycle.models) return;
         this._showDomainPreview({
           mode: "tour",
           models: this._getTourPlaylist("standard"),
@@ -1696,13 +1732,14 @@ class DustyApp {
 
     if (this.dom.modelAutoBtn) {
       this.dom.modelAutoBtn.addEventListener("click", () => {
+        this.closeModelCatalog();
         this.disableTourMode("auto-btn");
         this.autoModelMode = true;
         this._syncModelSelectorUI();
         this._evaluateAutoModel();
       });
       const showAutoPreview = () => {
-        if (!this.activeCycle || !this.activeCycle.models) return;
+        if (this.isModelCatalogOpen || !this.activeCycle || !this.activeCycle.models) return;
         this._showDomainPreview({
           mode: "auto",
           models: this._getAutoCandidateModels(),
@@ -1713,13 +1750,34 @@ class DustyApp {
     }
 
     if (this.dom.modelSelectorBar) {
-      this.dom.modelSelectorBar.addEventListener("mouseleave", () => this._clearDomainPreview());
+      this.dom.modelSelectorBar.addEventListener("mouseleave", () => {
+        if (!this.isModelCatalogOpen) this._clearDomainPreview();
+      });
       this.dom.modelSelectorBar.addEventListener("focusout", (e) => {
-        if (!e.relatedTarget || !this.dom.modelSelectorBar.contains(e.relatedTarget)) {
+        if (!this.isModelCatalogOpen && (!e.relatedTarget || !this.dom.modelSelectorBar.contains(e.relatedTarget))) {
           this._clearDomainPreview();
         }
       });
     }
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.isModelCatalogOpen) return;
+      if (this.dom.modelSelectorWrap && !this.dom.modelSelectorWrap.contains(e.target)) {
+        this.closeModelCatalog();
+      }
+    });
+
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        if (this._getInlineModelCapacity() !== this._renderedInlineCap && this._modelGroups.length > 0) {
+          this._renderCompactModelBar();
+          this._syncModelSelectorUI();
+        }
+      }, 60);
+    });
 
     this.dom.windToggleBtn.addEventListener("click", () => {
       this.showWindOverlay = !this.showWindOverlay;
@@ -1884,6 +1942,16 @@ class DustyApp {
           this.dom.settingsPanel.classList.remove("open");
           return;
         }
+        if (this.isModelCatalogOpen) {
+          e.preventDefault();
+          this.closeModelCatalog();
+          return;
+        }
+        if (this.timeline && this.timeline.isSpeedPopoverOpen) {
+          e.preventDefault();
+          this.timeline.closeSpeedPopover();
+          return;
+        }
       }
 
       if (document.activeElement && document.activeElement.tagName === "INPUT") return;
@@ -1977,6 +2045,14 @@ class DustyApp {
             e.preventDefault();
             this.dom.labelsToggleBtn.click();
           }
+          break;
+        case "[":
+          e.preventDefault();
+          if (this.timeline) this.timeline.stepSpeed(-1, { fromUser: true });
+          break;
+        case "]":
+          e.preventDefault();
+          if (this.timeline) this.timeline.stepSpeed(1, { fromUser: true });
           break;
         case "i":
         case "I":

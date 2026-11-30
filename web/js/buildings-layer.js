@@ -204,9 +204,9 @@ export class BuildingsLayer {
           },
           paint: {
             "line-color": "#020617",
-            "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1.3, 15.5, 2.8, 18, 4.4],
-            "line-blur": 1.6,
-            "line-opacity": Math.min(0.90, 0.80 * this.buildingOpacity),
+            "line-width": ["interpolate", ["linear"], ["zoom"], 13, 0.7, 15.5, 1.5, 18, 2.4],
+            "line-blur": 1.0,
+            "line-opacity": Math.min(0.45, 0.40 * this.buildingOpacity),
           },
         },
         beforeId
@@ -364,7 +364,12 @@ export class BuildingsLayer {
       map.setLayoutProperty(layerId, "visibility", osmVis);
       if (polyFeat) {
         try {
-          map.setFilter(layerId, ["all", BASE_OSM_FILTER, ["!", ["within", polyFeat]]]);
+          map.setFilter(layerId, [
+            "all",
+            ["==", ["geometry-type"], "Polygon"],
+            ["!", ["has", "hide_3d"]],
+            [">", ["distance", polyFeat], 0],
+          ]);
         } catch (_err) {
           map.setLayoutProperty(layerId, "visibility", "none");
         }
@@ -378,6 +383,9 @@ export class BuildingsLayer {
     });
 
     if (map.getLayer("building")) {
+      const cutout2D = polyFeat
+        ? ["all", ["==", ["geometry-type"], "Polygon"], [">", ["distance", polyFeat], 0]]
+        : BASE_2D_BLDG_FILTER;
       if (this.buildingsVisible) {
         try {
           map.setLayerZoomRange("building", 12, 13);
@@ -385,12 +393,16 @@ export class BuildingsLayer {
           // Ignore if unsupported
         }
         try {
-          map.setPaintProperty("building", "fill-opacity", ["step", ["zoom"], 0.30, 13, 0]);
+          map.setPaintProperty(
+            "building",
+            "fill-opacity",
+            hasPalmBldgs ? 0 : ["step", ["zoom"], 0.30, 13, 0]
+          );
         } catch (_err) {
           // Ignore if unsupported
         }
         try {
-          map.setFilter("building", BASE_2D_BLDG_FILTER);
+          map.setFilter("building", cutout2D);
         } catch (_err) {
           // Ignore if unsupported
         }
@@ -406,10 +418,7 @@ export class BuildingsLayer {
           // Ignore if unsupported
         }
         try {
-          map.setFilter(
-            "building",
-            polyFeat ? ["all", BASE_2D_BLDG_FILTER, ["!", ["within", polyFeat]]] : BASE_2D_BLDG_FILTER
-          );
+          map.setFilter("building", cutout2D);
         } catch (_err) {
           // Ignore if unsupported
         }
@@ -440,7 +449,7 @@ export class BuildingsLayer {
       map.setPaintProperty(OSM_BLDG_AO_LAYER, "line-opacity", Math.min(0.85, 0.72 * this.buildingOpacity));
     }
     if (map.getLayer(PALM_BLDG_AO_LAYER)) {
-      map.setPaintProperty(PALM_BLDG_AO_LAYER, "line-opacity", Math.min(0.90, 0.80 * this.buildingOpacity));
+      map.setPaintProperty(PALM_BLDG_AO_LAYER, "line-opacity", Math.min(0.45, 0.40 * this.buildingOpacity));
     }
   }
 

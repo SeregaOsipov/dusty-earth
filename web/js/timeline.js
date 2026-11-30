@@ -6,6 +6,9 @@
 
 const DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MIN_SPEED_HPS = 0.25;
+const MAX_SPEED_HPS = 12.0;
+const SPEED_STEPS = [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12];
 
 export class TimelineController {
   constructor(domElements) {
@@ -16,15 +19,16 @@ export class TimelineController {
     this.currentIndex = 0;
     this.playheadMs = 0;
     this.isPlaying = false;
-    const domSpeed = Number(this.dom && this.dom.fpsSlider && this.dom.fpsSlider.value);
-    this.simHoursPerSec =
-      Number.isFinite(domSpeed) && domSpeed > 0
-        ? Math.max(0.25, Math.min(12.0, domSpeed))
-        : 6.0; // Constant physical speed across 1h / 15m / 10m / 1m cadences
+    this.simHoursPerSec = 6.0; // Constant physical speed across 1h / 15m / 10m / 1m cadences
     this.fps = this.simHoursPerSec;
+    this.userPinnedSpeed = false;
     this.loopMode = "repeat"; // "repeat" | "bounce"
     this.bounceDir = 1;
     this.tourModeActive = false;
+    this.useLocalTime = true; // Qatar AST (UTC+3); click valid clock to toggle UTC
+    this.isSpeedPopoverOpen = false;
+    this._lastSpeedWheelMs = 0;
+    this._lastTicksWidthBucket = -1;
 
     this.timerId = null;
     this.lastTickTime = 0;
@@ -114,25 +118,116 @@ export class TimelineController {
     }
   }
 
+  _hoursToSliderPos(hoursPerSec) {
+    const h = Math.max(MIN_SPEED_HPS, Math.min(MAX_SPEED_HPS, Number(hoursPerSec) || 6.0));
+    const norm = Math.log(h / MIN_SPEED_HPS) / Math.log(MAX_SPEED_HPS / MIN_SPEED_HPS);
+    return Math.round(100 * Math.max(0, Math.min(1, norm)));
+  }
+
+  _sliderPosToHours(pos) {
+    const p = Math.max(0, Math.min(100, Number(pos) || 0));
+    const raw = MIN_SPEED_HPS * Math.pow(MAX_SPEED_HPS / MIN_SPEED_HPS, p / 100);
+    const snapped =
+      raw < 1.0
+        ? Math.round(raw * 20) / 20
+        : raw < 4.0
+        ? Math.round(raw * 4) / 4
+        : Math.round(raw * 2) / 2;
+    return Math.max(MIN_SPEED_HPS, Math.min(MAX_SPEED_HPS, snapped));
+  }
+
+  _formatHoursRate(hoursPerSec) {
+    const h = Number(hoursPerSec);
+    if (Math.abs(h - Math.round(h)) < 1e-6) {
+      return `${Math.round(h)}h/s`;
+    }
+    return `${Number(h.toFixed(2))}h/s`;
+  }
+
+  stepSpeed(dir, { fromUser = true } = {}) {
+    const cur = this.simHoursPerSec;
+    if (dir < 0) {
+      for (let i = SPEED_STEPS.length - 1; i >= 0; i--) {
+        if (SPEED_STEPS[i] < cur - 0.05) {
+          this.setSpeedHoursPerSec(SPEED_STEPS[i], { fromUser });
+          return;
+        }
+      }
+      this.setSpeedHoursPerSec(SPEED_STEPS[0], { fromUser });
+      return;
+    }
+    for (let i = 0; i < SPEED_STEPS.length; i++) {
+      if (SPEED_STEPS[i] > cur + 0.05) {
+        this.setSpeedHoursPerSec(SPEED_STEPS[i], { fromUser });
+        return;
+      }
+    }
+    this.setSpeedHoursPerSec(SPEED_STEPS[SPEED_STEPS.length - 1], { fromUser });
+  }
+
+  openSpeedPopover() {
+    if (!this.dom.speedPopover) return;
+    this.isSpeedPopoverOpen = true;
+    this.dom.speedPopover.hidden = false;
+    if (this.dom.speedBadgeBtn) {
+      this.dom.speedBadgeBtn.setAttribute("aria-expanded", "true");
+      this.dom.speedBadgeBtn.classList.add("open");
+    }
+  }
+
+  closeSpeedPopover() {
+    if (!this.dom.speedPopover) return;
+    this.isSpeedPopoverOpen = false;
+    this.dom.speedPopover.hidden = true;
+    if (this.dom.speedBadgeBtn) {
+      this.dom.speedBadgeBtn.setAttribute("aria-expanded", "false");
+      this.dom.speedBadgeBtn.classList.remove("open");
+    }
+  }
+
+  toggleSpeedPopover() {
+    if (this.isSpeedPopoverOpen) {
+      this.closeSpeedPopover();
+    } else {
+      this.openSpeedPopover();
+    }
+  }
+
   _updateSpeedLabel() {
     const effSimRate = this.getEffectiveSimSecondsPerRealSec();
     const valStr =
       effSimRate < 900
         ? `${Number((effSimRate / 60).toFixed(1))}m/s`
-        : `${Number((effSimRate / 3600).toFixed(2))}h/s`;
+        : this._formatHoursRate(effSimRate / 3600);
     if (this.dom.fpsValue) {
       this.dom.fpsValue.textContent = valStr;
     }
+    const dtSec = Math.max(1, this.getStepIntervalSeconds());
+    const effFps = Math.min(60, effSimRate / dtSec);
+    const stepLabel = this._formatIntervalLabel(dtSec);
+    const tip = `Playback speed: ${valStr} (~${effFps.toFixed(1)} fps @ ${stepLabel} output)`;
+
     if (this.dom.fpsSlider) {
-      this.dom.fpsSlider.value = String(this.simHoursPerSec);
-      const dtSec = Math.max(1, this.getStepIntervalSeconds());
-      const effFps = Math.min(60, effSimRate / dtSec);
-      const stepLabel = this._formatIntervalLabel(dtSec);
-      const tip = `Playback speed: ${valStr} (~${effFps.toFixed(1)} fps @ ${stepLabel} output)`;
+      this.dom.fpsSlider.value = String(this._hoursToSliderPos(this.simHoursPerSec));
       this.dom.fpsSlider.title = tip;
-      if (this.dom.fpsSlider.parentElement) {
-        this.dom.fpsSlider.parentElement.title = tip;
-      }
+    }
+    if (this.dom.speedBadgeBtn) {
+      this.dom.speedBadgeBtn.title = `${tip} · Click for presets & slider · Scroll wheel or [ / ]`;
+    }
+    if (this.dom.speedFpsHint) {
+      this.dom.speedFpsHint.textContent = `~${effFps.toFixed(1)} fps @ ${stepLabel}`;
+    }
+    if (this.dom.speedPresets) {
+      this.dom.speedPresets.querySelectorAll(".speed-preset-btn").forEach((btn) => {
+        const sp = Number(btn.dataset.speed);
+        btn.classList.toggle("active", Math.abs(sp - this.simHoursPerSec) < 0.04);
+      });
+    }
+    if (this.dom.speedDownBtn) {
+      this.dom.speedDownBtn.disabled = this.simHoursPerSec <= MIN_SPEED_HPS + 0.01;
+    }
+    if (this.dom.speedUpBtn) {
+      this.dom.speedUpBtn.disabled = this.simHoursPerSec >= MAX_SPEED_HPS - 0.01;
     }
   }
 
@@ -223,13 +318,24 @@ export class TimelineController {
     }
   }
 
+  _updateLoopButtonUI() {
+    if (!this.dom.loopBtn) return;
+    if (this.loopMode === "bounce") {
+      this.dom.loopBtn.innerHTML = "&#x21C4;";
+      this.dom.loopBtn.title = "Bounce forecast (L)";
+    } else {
+      this.dom.loopBtn.innerHTML = "&#x21BB;";
+      this.dom.loopBtn.title = "Repeat forecast (L)";
+    }
+  }
+
   setTourMode(active) {
     this.tourModeActive = Boolean(active);
     this.bounceDir = 1;
     if (this.dom.loopBtn) {
       this.dom.loopBtn.hidden = this.tourModeActive;
       if (!this.tourModeActive) {
-        this.dom.loopBtn.innerHTML = this.loopMode === "bounce" ? "&#x2194;&#xFE0F; Bounce" : "&#x1F501; Repeat";
+        this._updateLoopButtonUI();
       }
     }
     this._updateSpeedLabel();
@@ -332,25 +438,27 @@ export class TimelineController {
   }
 
   toggleLoopMode() {
-    if (this.loopMode === "repeat") {
-      this.loopMode = "bounce";
-      this.bounceDir = 1;
-      this.dom.loopBtn.innerHTML = "&#x2194;&#xFE0F; Bounce";
-    } else {
-      this.loopMode = "repeat";
-      this.bounceDir = 1;
-      this.dom.loopBtn.innerHTML = "&#x1F501; Repeat";
-    }
+    this.loopMode = this.loopMode === "repeat" ? "bounce" : "repeat";
+    this.bounceDir = 1;
+    this._updateLoopButtonUI();
   }
 
-  setSpeedHoursPerSec(hoursPerSec) {
-    this.simHoursPerSec = Math.max(0.25, Math.min(12.0, Number(hoursPerSec) || 3.0));
+  setSpeedHoursPerSec(hoursPerSec, { fromUser = false } = {}) {
+    this.simHoursPerSec = Math.max(0.25, Math.min(12.0, Number(hoursPerSec) || 6.0));
     this.fps = this.simHoursPerSec;
+    if (fromUser) {
+      this.userPinnedSpeed = true;
+    }
     this._updateSpeedLabel();
   }
 
+  setAutoDefaultSpeed(hoursPerSec) {
+    if (this.userPinnedSpeed) return;
+    this.setSpeedHoursPerSec(hoursPerSec, { fromUser: false });
+  }
+
   setFps(val) {
-    this.setSpeedHoursPerSec(val);
+    this.setSpeedHoursPerSec(val, { fromUser: true });
   }
 
   _tick(timestamp) {
@@ -419,67 +527,45 @@ export class TimelineController {
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
-  _formatValidHeaderHtml(isoStr) {
-    const d = this._parseUtcDate(isoStr);
-    if (!d) {
-      const raw = isoStr ? isoStr.replace("T", " ").replace("Z", " UTC") : "-- UTC";
-      return `<span class="valid-utc-main">${raw}</span>`;
-    }
+  _shiftDisplayDate(utcDate) {
+    return this.useLocalTime ? new Date(utcDate.getTime() + 3 * 3600 * 1000) : utcDate;
+  }
 
+  _formatValidHeaderHtml(isoStr) {
+    const rawDate = this._parseUtcDate(isoStr);
+    if (!rawDate) {
+      const raw = isoStr ? isoStr.replace("T", " ").replace("Z", "") : "--";
+      return `<span class="valid-time-text">${raw}</span>`;
+    }
+    const d = this._shiftDisplayDate(rawDate);
     const dow = DAYS_SHORT[d.getUTCDay()];
     const day = String(d.getUTCDate()).padStart(2, "0");
     const mon = MONTHS_SHORT[d.getUTCMonth()];
-    const yr = d.getUTCFullYear();
     const hh = String(d.getUTCHours()).padStart(2, "0");
     const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    const tz = this.useLocalTime ? "AST" : "UTC";
 
-    const astDate = new Date(d.getTime() + 3 * 3600 * 1000);
-    const astHh = String(astDate.getUTCHours()).padStart(2, "0");
-    const astMm = String(astDate.getUTCMinutes()).padStart(2, "0");
-
-    return (
-      `<span class="valid-utc-main">${dow}, ${day} ${mon} ${yr} &middot; ${hh}:${mm} UTC</span>` +
-      `<span class="valid-local-pill" title="Qatar Local Time (Arabia Standard Time, UTC+3)">${astHh}:${astMm} AST (+03)</span>`
-    );
+    return `<span class="valid-time-text">${dow} ${day} ${mon} &middot; ${hh}:${mm}</span><span class="valid-tz-tag">${tz}</span>`;
   }
 
-  _formatInitBadge(isoStr) {
-    const d = this._parseUtcDate(isoStr);
-    if (!d) return null;
-    const yr = d.getUTCFullYear();
-    const mon = String(d.getUTCMonth() + 1).padStart(2, "0");
-    const day = String(d.getUTCDate()).padStart(2, "0");
-    const hh = String(d.getUTCHours()).padStart(2, "0");
-    return `${yr}-${mon}-${day} ${hh}Z`;
-  }
-
-  _formatLeadBadge(step) {
-    if (typeof step.lead_seconds === "number") {
-      const totalMin = Math.round(step.lead_seconds / 60);
-      const h = Math.floor(totalMin / 60);
-      const m = totalMin % 60;
-      if (m === 0) return `T+${String(h).padStart(3, "0")}h`;
-      return `T+${String(h).padStart(3, "0")}h ${String(m).padStart(2, "0")}m`;
-    }
-    const leadHourNum = typeof step.lead_hour === "number" ? step.lead_hour : this.currentIndex;
-    return `T+${String(Math.floor(leadHourNum)).padStart(3, "0")}h`;
-  }
-
-  _formatTickDateLabel(isoStr, includeHour = false, includeMinutes = false) {
-    const d = this._parseUtcDate(isoStr);
-    if (!d) return "--";
+  _formatTickDateLabel(isoStr, includeHour = false, includeMinutes = false, spanHours = 0) {
+    const rawDate = this._parseUtcDate(isoStr);
+    if (!rawDate) return "--";
+    const d = this._shiftDisplayDate(rawDate);
     const dow = DAYS_SHORT[d.getUTCDay()];
     const day = String(d.getUTCDate()).padStart(2, "0");
-    const mon = MONTHS_SHORT[d.getUTCMonth()];
     const hh = d.getUTCHours();
     const mm = d.getUTCMinutes();
     if (includeMinutes || mm !== 0) {
-      return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}Z`;
+      return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    }
+    if (includeHour && spanHours < 48) {
+      return hh === 0 ? `${dow} ${day}` : `${String(hh).padStart(2, "0")}:00`;
     }
     if (includeHour || hh !== 0) {
-      return `${dow} ${day} ${mon} ${String(hh).padStart(2, "0")}Z`;
+      return `${dow} ${day} ${String(hh).padStart(2, "0")}:00`;
     }
-    return `${dow} ${day} ${mon}`;
+    return `${dow} ${day}`;
   }
 
   updateUI() {
@@ -490,14 +576,6 @@ export class TimelineController {
 
     if (this.dom.validTime) {
       this.dom.validTime.innerHTML = this._formatValidHeaderHtml(current.valid_time);
-    }
-
-    if (this.dom.leadTime) {
-      const leadFormatted = this._formatLeadBadge(current);
-      const initBadge = this._formatInitBadge(this.initTime);
-      this.dom.leadTime.textContent = initBadge
-        ? `Init: ${initBadge} · Lead: ${leadFormatted}`
-        : `Lead: ${leadFormatted}`;
     }
 
     if (this.dom.ticksContainer && this.dom.ticksContainer.children.length > 0) {
@@ -540,22 +618,23 @@ export class TimelineController {
     const showMinutesOnTicks = spanHours > 0 && spanHours < 3;
 
     if (firstDate && lastDate && spanHours >= 48) {
-      const zeroUtcIndices = [];
+      const zeroLocalIndices = [];
       const synoptic12hIndices = [];
 
       for (let i = 0; i < n; i++) {
-        const d = this._parseUtcDate(this.timesteps[i].valid_time);
-        if (!d) continue;
+        const rawD = this._parseUtcDate(this.timesteps[i].valid_time);
+        if (!rawD) continue;
+        const d = this._shiftDisplayDate(rawD);
         if (d.getUTCMinutes() === 0 && d.getUTCHours() === 0) {
-          zeroUtcIndices.push(i);
+          zeroLocalIndices.push(i);
         }
         if (d.getUTCMinutes() === 0 && (d.getUTCHours() === 0 || d.getUTCHours() === 12)) {
           synoptic12hIndices.push(i);
         }
       }
 
-      if (zeroUtcIndices.length >= 4) {
-        selectedIndices = zeroUtcIndices;
+      if (zeroLocalIndices.length >= 4) {
+        selectedIndices = zeroLocalIndices;
       } else if (synoptic12hIndices.length >= 4) {
         selectedIndices = synoptic12hIndices;
         showHourOnTicks = true;
@@ -563,8 +642,9 @@ export class TimelineController {
     } else if (firstDate && lastDate && spanHours >= 6 && spanHours < 48) {
       const synoptic3hIndices = [];
       for (let i = 0; i < n; i++) {
-        const d = this._parseUtcDate(this.timesteps[i].valid_time);
-        if (!d) continue;
+        const rawD = this._parseUtcDate(this.timesteps[i].valid_time);
+        if (!rawD) continue;
+        const d = this._shiftDisplayDate(rawD);
         if (d.getUTCMinutes() === 0 && d.getUTCHours() % 3 === 0) {
           synoptic3hIndices.push(i);
         }
@@ -604,16 +684,31 @@ export class TimelineController {
       }
     }
 
+    const availWidth = (this.dom.ticksContainer && this.dom.ticksContainer.clientWidth) || 720;
+    const maxAllowedTicks = Math.max(3, Math.min(9, Math.floor(availWidth / 92)));
+    if (selectedIndices.length > maxAllowedTicks) {
+      const reduced = new Set([selectedIndices[0], selectedIndices[selectedIndices.length - 1]]);
+      for (let k = 1; k < maxAllowedTicks - 1; k++) {
+        const pick = Math.round((k * (selectedIndices.length - 1)) / (maxAllowedTicks - 1));
+        reduced.add(selectedIndices[pick]);
+      }
+      selectedIndices = Array.from(reduced).sort((a, b) => a - b);
+    }
+
     selectedIndices.forEach((idx) => {
       const step = this.timesteps[idx];
-      const leadLabel = step.lead_label || `T+${String(step.lead_hour ?? idx).padStart(2, "0")}`;
-      const dateLabel = this._formatTickDateLabel(step.valid_time, showHourOnTicks, showMinutesOnTicks);
+      const dateLabel = this._formatTickDateLabel(
+        step.valid_time,
+        showHourOnTicks,
+        showMinutesOnTicks,
+        spanHours
+      );
 
       const span = document.createElement("span");
       span.className = `timeline-tick${idx === this.currentIndex ? " active" : ""}`;
       span.dataset.index = String(idx);
-      span.innerHTML = `<span class="tick-date">${dateLabel}</span><span class="tick-lead">${leadLabel}</span>`;
-      span.title = `Jump to ${dateLabel} (${leadLabel})`;
+      span.textContent = dateLabel;
+      span.title = dateLabel;
       span.addEventListener("click", () => {
         this._notifyUserTransport("tick");
         this.pause();
@@ -661,7 +756,84 @@ export class TimelineController {
     });
 
     this.dom.fpsSlider.addEventListener("input", (e) => {
-      this.setSpeedHoursPerSec(Number(e.target.value));
+      this.setSpeedHoursPerSec(this._sliderPosToHours(Number(e.target.value)), { fromUser: true });
     });
+
+    if (this.dom.speedDownBtn) {
+      this.dom.speedDownBtn.addEventListener("click", () => this.stepSpeed(-1, { fromUser: true }));
+    }
+    if (this.dom.speedUpBtn) {
+      this.dom.speedUpBtn.addEventListener("click", () => this.stepSpeed(1, { fromUser: true }));
+    }
+    if (this.dom.speedBadgeBtn) {
+      this.dom.speedBadgeBtn.addEventListener("click", () => this.toggleSpeedPopover());
+    }
+    if (this.dom.validTime) {
+      const toggleTz = () => {
+        this.useLocalTime = !this.useLocalTime;
+        this._buildTicks();
+        this.updateUI();
+      };
+      this.dom.validTime.addEventListener("click", toggleTz);
+      this.dom.validTime.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleTz();
+        }
+      });
+    }
+
+    if (this.dom.speedPresets) {
+      this.dom.speedPresets.querySelectorAll(".speed-preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sp = Number(btn.dataset.speed);
+          if (Number.isFinite(sp) && sp > 0) {
+            this.setSpeedHoursPerSec(sp, { fromUser: true });
+            this.closeSpeedPopover();
+          }
+        });
+      });
+    }
+    if (this.dom.speedControlWrap) {
+      this.dom.speedControlWrap.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const now = performance.now();
+          if (now - this._lastSpeedWheelMs < 45) return;
+          this._lastSpeedWheelMs = now;
+          if (e.deltaY !== 0) {
+            this.stepSpeed(e.deltaY < 0 ? 1 : -1, { fromUser: true });
+          }
+        },
+        { passive: false }
+      );
+    }
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.isSpeedPopoverOpen) return;
+      if (this.dom.speedControlWrap && !this.dom.speedControlWrap.contains(e.target)) {
+        this.closeSpeedPopover();
+      }
+    });
+
+    if (typeof ResizeObserver !== "undefined" && this.dom.ticksContainer) {
+      this._ticksResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const bucket = Math.floor(entry.contentRect.width / 80);
+        if (bucket !== this._lastTicksWidthBucket) {
+          this._lastTicksWidthBucket = bucket;
+          if (this.timesteps.length > 0) {
+            this._buildTicks();
+            this.updateUI();
+          }
+        }
+      });
+      this._ticksResizeObserver.observe(this.dom.ticksContainer);
+    }
+
+    this._updateSpeedLabel();
   }
 }

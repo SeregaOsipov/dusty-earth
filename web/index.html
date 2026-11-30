@@ -96,7 +96,7 @@
     </div>
     <div class="setting-row">
       <div class="setting-label">
-        <span>Speed</span>
+        <span>Streamline Speed</span>
         <strong id="setting-particle-speed-val">2x</strong>
       </div>
       <input type="range" id="setting-particle-speed" class="setting-slider" min="0.5" max="3.0" step="0.25" value="2.0" />
@@ -191,18 +191,14 @@
   <!-- Unified Bottom UI Stack (Model Selector + Legend + Attribution + Timeline) -->
   <div class="bottom-ui-stack">
     <div class="bottom-mid-row">
-      <!-- Windy-Style Grouped Model / Resolution Selector Bar + Hover Preview -->
+      <!-- Windy-Style Minimalist Model Capsule -->
       <div class="model-selector-wrap">
-        <div id="domain-preview-card" class="domain-preview-card" hidden aria-live="polite"></div>
-        <div id="model-selector-bar" class="model-selector-bar" role="group" aria-label="Model Resolution Selector">
-          <button id="btn-model-tour" class="model-tour-btn active" type="button" title="Presentation Tour (P) — auto-play and smoothly cycle across models">
-            <span class="tour-live-dot"></span>
-            <span>🎬 Tour</span>
-          </button>
-          <button id="btn-model-auto" class="model-auto-btn" type="button" title="Automatically switch forecast model as you zoom into Qatar / Doha">
-            <span class="auto-spark">&#x2728;</span>
-            <span>Auto</span>
-          </button>
+        <div id="domain-preview-card" class="domain-preview-card" hidden aria-hidden="true"></div>
+        <div id="model-catalog-popover" class="model-catalog-popover" role="dialog" aria-label="Forecast Models" hidden></div>
+        <div id="model-selector-bar" class="model-selector-bar" role="group" aria-label="Model Selector">
+          <button id="btn-model-tour" class="model-tour-btn active" type="button" title="Presentation Tour (P)">Tour</button>
+          <button id="btn-model-auto" class="model-auto-btn" type="button" title="Auto-switch by map zoom">Auto</button>
+          <span class="model-bar-sep" aria-hidden="true"></span>
           <div id="model-pills-list" class="model-pills-list"></div>
         </div>
       </div>
@@ -237,33 +233,45 @@
       <div class="timeline-main-row">
         <!-- Transport Buttons -->
         <div class="transport-group">
-          <button id="btn-first" class="ctrl-btn" title="Jump to Start (Home)" aria-label="First Frame">&#x23EE;</button>
-          <button id="btn-prev" class="ctrl-btn" title="Step -1h (Left Arrow)" aria-label="Previous Frame">&#x23F4;</button>
+          <button id="btn-first" class="ctrl-btn" hidden title="Jump to Start (Home)" aria-label="First Frame">&#x23EE;</button>
           <button id="btn-play" class="ctrl-btn play-btn" title="Play / Pause (Spacebar)" aria-label="Play or Pause">
             <span id="play-icon">&#x25B6;</span>
-            <span id="play-label">Play</span>
+            <span id="play-label" hidden>Play</span>
           </button>
-          <button id="btn-next" class="ctrl-btn" title="Step +1h (Right Arrow)" aria-label="Next Frame">&#x23F5;</button>
-          <button id="btn-last" class="ctrl-btn" title="Jump to End (End)" aria-label="Last Frame">&#x23ED;</button>
+          <button id="btn-prev" class="ctrl-btn step-btn" title="Previous step (Left Arrow)" aria-label="Previous Frame">&#x2039;</button>
+          <button id="btn-next" class="ctrl-btn step-btn" title="Next step (Right Arrow)" aria-label="Next Frame">&#x203A;</button>
+          <button id="btn-last" class="ctrl-btn" hidden title="Jump to End (End)" aria-label="Last Frame">&#x23ED;</button>
         </div>
 
         <!-- Scrub Track -->
         <div class="scrub-track-wrap">
           <div class="scrub-header">
-            <span id="scrub-valid-time" class="scrub-valid">-- UTC</span>
-            <span id="scrub-lead-time" class="scrub-lead">Lead: T+000h</span>
+            <span id="scrub-valid-time" class="scrub-valid" role="button" tabindex="0" title="Click to toggle AST / UTC">--</span>
+            <span id="scrub-lead-time" class="scrub-lead" hidden></span>
           </div>
           <input type="range" id="timeline-slider" class="timeline-slider" min="0" max="0" value="0" step="1" aria-label="Timeline Scrubber" />
           <div id="timeline-ticks" class="timeline-ticks"></div>
         </div>
 
-        <!-- Playback Options (Loop Mode & FPS) -->
+        <!-- Playback Options (Loop & Speed Pill) -->
         <div class="playback-options">
-          <button id="btn-loop-mode" class="mode-btn" title="Toggle Loop Mode (L)">&#x1F501; Repeat</button>
-          <div class="fps-control" id="speed-control-wrap" title="Forecast playback speed (simulated hours per real second)">
-            <span>Speed:</span>
-            <strong id="fps-value" style="color:var(--accent-emerald);">6h/s</strong>
-            <input type="range" id="fps-slider" class="fps-slider" min="0.25" max="12" value="6" step="0.25" aria-label="Forecast Animation Speed (hours per second)" />
+          <button id="btn-loop-mode" class="mode-btn" title="Repeat forecast (L)" aria-label="Loop Mode">&#x21BB;</button>
+          <div class="speed-control-wrap" id="speed-control-wrap">
+            <button id="btn-speed-down" class="speed-step-btn" hidden type="button" aria-label="Decrease playback speed">&minus;</button>
+            <button id="btn-speed-badge" class="speed-pill-btn" type="button" title="Playback speed (click or scroll wheel)" aria-haspopup="true" aria-expanded="false">
+              <strong id="fps-value">6h/s</strong>
+            </button>
+            <button id="btn-speed-up" class="speed-step-btn" hidden type="button" aria-label="Increase playback speed">+</button>
+            <div id="speed-popover" class="speed-popover" role="dialog" aria-label="Playback Speed" hidden>
+              <div id="speed-presets" class="speed-presets">
+                <button type="button" class="speed-preset-btn" data-speed="0.5">0.5h/s</button>
+                <button type="button" class="speed-preset-btn" data-speed="1">1h/s</button>
+                <button type="button" class="speed-preset-btn" data-speed="2">2h/s</button>
+                <button type="button" class="speed-preset-btn active" data-speed="6">6h/s</button>
+                <button type="button" class="speed-preset-btn" data-speed="12">12h/s</button>
+              </div>
+              <input type="range" id="fps-slider" hidden min="0" max="100" value="82" step="1" aria-hidden="true" />
+            </div>
           </div>
         </div>
       </div>
