@@ -165,6 +165,7 @@ if [ -d "${OUTPUT_DIR}/cycles" ] && [ "${RETENTION_DAYS}" -gt 0 ]; then
     "${PYTHON_BIN}" - "${OUTPUT_DIR}/manifest.json" "${OUTPUT_DIR}/cycles" << 'PYEOF'
 import json, sys
 from pathlib import Path
+from dusty.exporter import write_manifest_meta
 mpath = Path(sys.argv[1])
 cdir = Path(sys.argv[2])
 if mpath.exists():
@@ -177,6 +178,7 @@ if mpath.exists():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"))
     tmp.replace(mpath)
+    write_manifest_meta(mpath.parent, data)
 PYEOF
 fi
 

@@ -23,6 +23,7 @@ export class WeatherProbe {
     this.lastLngLat = null;
     this.activeVarConfig = null;
     this.activeModelMeta = null;
+    this.cycleInitIso = null;
 
     this._bindEvents();
   }
@@ -35,8 +36,33 @@ export class WeatherProbe {
     this.activeModelMeta = modelMeta;
   }
 
+  setCycleInitTime(isoStr) {
+    this.cycleInitIso = isoStr || null;
+  }
+
   setBuildingsLayer(buildingsLayer) {
     this.buildingsLayer = buildingsLayer;
+  }
+
+  _formatArrivalUtc(leadHours) {
+    if (!this.cycleInitIso || !Number.isFinite(leadHours)) return "";
+    const baseMs = Date.parse(this.cycleInitIso);
+    if (Number.isNaN(baseMs)) return "";
+    const dt = new Date(baseMs + leadHours * 3600 * 1000);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const d = String(dt.getUTCDate()).padStart(2, "0");
+    const m = months[dt.getUTCMonth()];
+    const hh = String(dt.getUTCHours()).padStart(2, "0");
+    const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+    return `${d} ${m} ${hh}:${mm} UTC`;
+  }
+
+  _iaeaBandLabel(ratio) {
+    if (!Number.isFinite(ratio) || ratio < 1e-3) return "Trace (<0.1%)";
+    if (ratio < 1e-2) return "Detectable (0.1–1%)";
+    if (ratio < 1e-1) return "Monitor (1–10%)";
+    if (ratio < 1.0) return "Prepare (10–100%)";
+    return "ACT (≥100% IAEA)";
   }
 
   _bindEvents() {
@@ -135,8 +161,23 @@ export class WeatherProbe {
     const isMicroMask = Boolean(
       scalarRes.inBounds && scalarVal === null && meta && meta.has_nan_mask && meta.dx_m > 0 && meta.dx_m <= 250
     );
+    const varId = this.activeVarConfig ? this.activeVarConfig.id : "";
+    const varName = this.activeVarConfig ? (this.activeVarConfig.short_name || this.activeVarConfig.name) : "";
+    let rnBlankText = null;
+    if (scalarRes.inBounds && scalarVal === null && this.activeVarConfig && this.activeVarConfig.category === "rn_stakeholder") {
+      if (varId === "rn_i131_toa" || varId === "rn_cs137_toa" || varId === "rn_i131_duration") {
+        rnBlankText = `${varName}: Plume does not arrive`;
+      } else if (
+        varId === "rn_iaea_screening" ||
+        varId === "rn_i131_leafy_oil7" ||
+        varId === "rn_cs137_leafy_oil7" ||
+        varId === "rn_breakeven_release"
+      ) {
+        rnBlankText = `${varName}: Below threshold / offshore`;
+      }
+    }
 
-    if (scalarVal === null && windVec === null && !isMicroMask) {
+    if (scalarVal === null && windVec === null && !isMicroMask && !rnBlankText) {
       this.hide();
       return;
     }
@@ -151,26 +192,43 @@ export class WeatherProbe {
     if (scalarVal !== null && this.activeVarConfig) {
       const units = this.activeVarConfig.units || "";
       const name = this.activeVarConfig.short_name || this.activeVarConfig.name;
-      let formatted;
-      if (this.activeVarConfig.log_scale) {
-        if (!Number.isFinite(scalarVal) || scalarVal <= 0) {
-          formatted = "0";
-        } else if (scalarVal < 0.1 || scalarVal >= 1e4) {
-          formatted = scalarVal.toExponential(2);
-        } else {
-          formatted = scalarVal >= 100 ? scalarVal.toFixed(0) : scalarVal >= 10 ? scalarVal.toFixed(1) : scalarVal.toFixed(2);
-        }
+      if (varId === "rn_i131_toa" || varId === "rn_cs137_toa") {
+        const utcTxt = this._formatArrivalUtc(scalarVal);
+        this.scalarEl.textContent = `${name}: T+${scalarVal.toFixed(1)} h${utcTxt ? ` (${utcTxt})` : ""}`;
       } else {
-        formatted =
-          this.activeVarConfig.id === "co2"
-            ? scalarVal.toFixed(1)
-            : scalarVal >= 100
-            ? scalarVal.toFixed(0)
-            : scalarVal >= 10
-            ? scalarVal.toFixed(1)
-            : scalarVal.toFixed(2);
+        let formatted;
+        if (this.activeVarConfig.log_scale) {
+          if (!Number.isFinite(scalarVal) || scalarVal <= 0) {
+            formatted = "0";
+          } else if (scalarVal < 0.1 || scalarVal >= 1e4) {
+            formatted = scalarVal.toExponential(2);
+          } else {
+            formatted = scalarVal >= 100 ? scalarVal.toFixed(0) : scalarVal >= 10 ? scalarVal.toFixed(1) : scalarVal.toFixed(2);
+          }
+        } else {
+          formatted =
+            this.activeVarConfig.id === "co2"
+              ? scalarVal.toFixed(1)
+              : scalarVal >= 100
+              ? scalarVal.toFixed(0)
+              : scalarVal >= 10
+              ? scalarVal.toFixed(1)
+              : scalarVal.toFixed(2);
+        }
+        if (varId === "rn_iaea_screening") {
+          this.scalarEl.textContent = `${name}: ${formatted} · ${this._iaeaBandLabel(scalarVal)}`;
+        } else if (typeof this.activeVarConfig.iaea_limit === "number" && this.activeVarConfig.iaea_limit > 0) {
+          const lim = this.activeVarConfig.iaea_limit;
+          const pct = (scalarVal / lim) * 100.0;
+          const pctTxt = pct >= 10 ? pct.toFixed(0) : pct >= 0.1 ? pct.toFixed(1) : pct > 0 ? pct.toExponential(1) : "0";
+          this.scalarEl.textContent = `${name}: ${formatted} ${units} (${pctTxt}% of ${lim} IAEA)`;
+        } else {
+          this.scalarEl.textContent = `${name}: ${formatted} ${units}`;
+        }
       }
-      this.scalarEl.textContent = `${name}: ${formatted} ${units}`;
+      this.scalarEl.style.display = "block";
+    } else if (rnBlankText) {
+      this.scalarEl.textContent = rnBlankText;
       this.scalarEl.style.display = "block";
     } else if (isMicroMask) {
       const bHit = this.buildingsLayer ? this.buildingsLayer.queryBuildingAt(point) : null;

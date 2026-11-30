@@ -26,19 +26,15 @@
     <span id="tour-stage-badge" class="tour-stage-badge"></span>
   </div>
 
-  <!-- Top-Left Brand & Forecast Cycle Selector -->
+  <!-- Top-Left Brand & Forecast Cycle Capsule -->
   <div class="top-left-dock">
     <div class="brand-card">
       <div class="brand-badge">
-        <div class="pulse-dot"></div>
+        <div class="pulse-dot" title="Live — auto-switches when a new forecast cycle is published"></div>
         <span class="brand-name">Dusty Earth</span>
       </div>
-      <span class="brand-tag">dusty.earth</span>
-    </div>
-
-    <div class="cycle-selector-card">
-      <label for="cycle-select">Cycle</label>
-      <select id="cycle-select" class="cycle-dropdown" aria-label="Forecast Cycle"></select>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <select id="cycle-select" class="cycle-dropdown" aria-label="Forecast Cycle" title="Forecast cycle date"></select>
     </div>
   </div>
 
@@ -145,7 +141,7 @@
         <div class="info-section">
           <div class="info-section-label">Operational System</div>
           <p class="info-section-text">
-            High-Resolution Atmospheric &amp; Air Quality Forecasting System (WRF-Chem / ICON-ART dynamical-chemical modeling pipeline + WebGL visualization engine).
+            High-Resolution Multi-Scale Atmospheric, Urban &amp; Dispersion Forecasting System (WRF-Chem / ICON-ART / PALM-4U / Radionuclide modeling pipeline + WebGL visualization engine).
           </p>
         </div>
 
@@ -171,11 +167,25 @@
         </div>
 
         <div class="info-section">
+          <div class="info-section-label">Model Development &amp; Contributors</div>
+          <div class="contributor-list">
+            <div class="contributor-item">
+              <a href="https://elmi.hbku.edu.qa/en/persons/omer-abedrabboh/" target="_blank" rel="noopener noreferrer" class="lead-link">Dr. Omer Abedrabboh</a>
+              <span class="contributor-role">&mdash; PALM-4U urban microscale model development (QEERI)</span>
+            </div>
+            <div class="contributor-item">
+              <a href="https://elmi.hbku.edu.qa/en/persons/rajeswari-jayarajan-roshini/" target="_blank" rel="noopener noreferrer" class="lead-link">Dr. Rajeswari Jayarajan Roshini</a>
+              <span class="contributor-role">&mdash; Radionuclide dispersion forecasting capacity (QEERI)</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="info-section">
           <div class="info-section-header-row">
             <div class="info-section-label">Citation / Data Usage</div>
             <button id="btn-copy-citation" class="copy-citation-btn" type="button" title="Copy Citation to Clipboard">Copy Citation</button>
           </div>
-          <pre id="citation-text" class="citation-code">Osipov, S. (2026). Operational High-Resolution Atmospheric Chemistry &amp; Dust Forecasting System. Qatar Environment and Energy Research Institute (QEERI), Hamad Bin Khalifa University (HBKU).</pre>
+          <pre id="citation-text" class="citation-code">Osipov, S., Abedrabboh, O., &amp; Roshini, R. J. (2026). Operational High-Resolution Atmospheric Chemistry, Urban Microscale &amp; Radionuclide Forecasting System. Qatar Environment and Energy Research Institute (QEERI), Hamad Bin Khalifa University (HBKU).</pre>
         </div>
 
         <div class="info-section info-disclaimer">

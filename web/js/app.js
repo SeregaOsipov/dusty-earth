@@ -40,6 +40,12 @@ class DustyApp {
     this._queuedPlayTimestep = null;
     this._lastWindUpdateMs = 0;
     this._previewState = null;
+    this._urlPinnedCycleId = null;
+    this._latestCycleId = null;
+    this._manifestSignature = null;
+    this._lastHeadSignature = null;
+    this._manifestPollTimer = null;
+    this._manifestPollInFlight = false;
 
     this.mapEngine = new MapEngine("map");
     this.scalarLayer = null;
@@ -222,6 +228,7 @@ class DustyApp {
 
     this._bindEvents();
     await this.loadManifest();
+    this._startManifestAutoRefresh();
   }
 
   _versionAssetUrl(url, vTag) {
@@ -304,11 +311,13 @@ class DustyApp {
         initialTourScope = "radionuclide";
       }
 
+      this._urlPinnedCycleId =
+        urlCycleId && cycles.some((c) => c.id === urlCycleId) ? urlCycleId : null;
+      this._latestCycleId = this.manifest.default_cycle || cycles[0].id;
+      this._manifestSignature = this._computeManifestSignature(this.manifest);
+
       this._populateCycles(cycles);
-      const startCycleId =
-        urlCycleId && cycles.some((c) => c.id === urlCycleId)
-          ? urlCycleId
-          : this.manifest.default_cycle || cycles[0].id;
+      const startCycleId = this._urlPinnedCycleId || this._latestCycleId;
       this.selectCycle(startCycleId, {
         preferredModelId: urlModelId,
         preferredVarId: urlVarId,
@@ -320,14 +329,237 @@ class DustyApp {
     }
   }
 
+  _extractCycleDateParts(cycle) {
+    const initStr = String((cycle && cycle.init_time) || "").trim();
+    let m = initStr.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+    if (m) return { date: m[1], time: m[2] };
+
+    const idStr = String((cycle && cycle.id) || "").trim();
+    m = idStr.match(/^(\d{4})(\d{2})(\d{2})(?:_(\d{2}))?/);
+    if (m) {
+      return {
+        date: `${m[1]}-${m[2]}-${m[3]}`,
+        time: `${m[4] || "00"}:00`,
+      };
+    }
+
+    const raw = String((cycle && (cycle.label || cycle.id)) || "")
+      .replace(/\([^)]*\)/g, "")
+      .replace(/\bUTC\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    m = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/);
+    if (m) return { date: m[1], time: m[2] || "00:00" };
+    return { date: raw || idStr, time: "" };
+  }
+
+  _formatCycleLabel(cycle, allCycles = []) {
+    const { date, time } = this._extractCycleDateParts(cycle);
+    if (!date) return String((cycle && (cycle.label || cycle.id)) || "");
+    const sameDateCount = (allCycles || []).filter(
+      (c) => this._extractCycleDateParts(c).date === date
+    ).length;
+    if (sameDateCount > 1 || (time && time !== "00:00")) {
+      return `${date} ${time}`.trim();
+    }
+    return date;
+  }
+
+  _computeManifestSignature(payload) {
+    if (!payload || !Array.isArray(payload.cycles)) return "";
+    const def = payload.default_cycle || "";
+    const parts = payload.cycles.map((c) => {
+      const mCount =
+        typeof c.model_count === "number"
+          ? c.model_count
+          : Array.isArray(c.models)
+          ? c.models.length
+          : 0;
+      return `${c.id || ""}:${c.export_id || ""}:${c.exported_at || ""}:${mCount}`;
+    });
+    return `${def}::${parts.join("|")}`;
+  }
+
   _populateCycles(cycles) {
     this.dom.cycleSelect.innerHTML = "";
     cycles.forEach((c) => {
       const opt = document.createElement("option");
       opt.value = c.id;
-      opt.textContent = c.label || c.id;
+      opt.textContent = this._formatCycleLabel(c, cycles);
       this.dom.cycleSelect.appendChild(opt);
     });
+  }
+
+  _startManifestAutoRefresh() {
+    if (this._manifestPollTimer) return;
+    this._manifestPollTimer = setInterval(() => {
+      void this._checkForManifestUpdate();
+    }, 45000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        void this._checkForManifestUpdate();
+      }
+    });
+    window.addEventListener("online", () => {
+      void this._checkForManifestUpdate();
+    });
+  }
+
+  async _checkForManifestUpdate() {
+    if (this._manifestPollInFlight) return;
+    if (document.visibilityState === "hidden") return;
+    this._manifestPollInFlight = true;
+    try {
+      let shouldFetchManifest = false;
+      try {
+        const metaRes = await fetch(`manifest_meta.json?_t=${Date.now()}`, { cache: "no-store" });
+        if (metaRes.ok) {
+          const meta = await metaRes.json();
+          const metaSig = this._computeManifestSignature(meta);
+          if (!metaSig || metaSig === this._manifestSignature) {
+            return;
+          }
+          shouldFetchManifest = true;
+        }
+      } catch (_metaErr) {
+        // Ignore transient probe errors and fall back to HEAD manifest.json
+      }
+
+      if (!shouldFetchManifest) {
+        try {
+          const headRes = await fetch(`manifest.json?_t=${Date.now()}`, {
+            method: "HEAD",
+            cache: "no-store",
+          });
+          if (!headRes.ok) return;
+          const headSig = [
+            headRes.headers.get("etag") || "",
+            headRes.headers.get("last-modified") || "",
+            headRes.headers.get("content-length") || "",
+          ].join("|");
+          if (this.manifest && headSig !== "||" && headSig === this._lastHeadSignature) {
+            return;
+          }
+          this._lastHeadSignature = headSig;
+        } catch (_headErr) {
+          return;
+        }
+      }
+
+      const res = await fetch(`manifest.json?_t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const headSig = [
+        res.headers.get("etag") || "",
+        res.headers.get("last-modified") || "",
+        res.headers.get("content-length") || "",
+      ].join("|");
+      if (headSig !== "||") this._lastHeadSignature = headSig;
+
+      const nextManifest = await res.json();
+      if (!nextManifest || !Array.isArray(nextManifest.cycles) || nextManifest.cycles.length === 0) {
+        return;
+      }
+      this._applyManifestUpdate(nextManifest);
+    } catch (err) {
+      console.debug("[Dusty Earth] Manifest refresh skipped:", err);
+    } finally {
+      this._manifestPollInFlight = false;
+    }
+  }
+
+  _applyManifestUpdate(nextManifest) {
+    const nextSig = this._computeManifestSignature(nextManifest);
+    if (!nextSig || nextSig === this._manifestSignature) return;
+
+    const prevLatestId = this._latestCycleId;
+    const prevCycleId = this.activeCycle ? this.activeCycle.id : null;
+    const prevExportKey = this.activeCycle
+      ? `${this.activeCycle.export_id || ""}:${this.activeCycle.exported_at || ""}:${(this.activeCycle.models || []).length}`
+      : "";
+
+    this.manifest = nextManifest;
+    this._manifestSignature = nextSig;
+    const cycles = nextManifest.cycles || [];
+    const newestId = nextManifest.default_cycle || cycles[0].id;
+    this._latestCycleId = newestId;
+    this._populateCycles(cycles);
+
+    if (!this.activeCycle) {
+      this.selectCycle(newestId, { tourScope: "standard" });
+      return;
+    }
+
+    const activeStillExists = cycles.some((c) => c.id === prevCycleId);
+    const hasNewCycle = Boolean(prevLatestId && newestId !== prevLatestId);
+
+    if ((hasNewCycle && !this._urlPinnedCycleId) || !activeStillExists) {
+      if (this._urlPinnedCycleId && !activeStillExists) {
+        this._urlPinnedCycleId = null;
+      }
+      console.info(`[Dusty Earth] Auto-switching to newly published forecast cycle: ${newestId}`);
+      const keepTour = this.tourScope;
+      const keepAuto = this.autoModelMode;
+      const keepModelId =
+        !this.tourScope && !this.autoModelMode && this.activeModel ? this.activeModel.id : null;
+      const keepVarId = this.activeVariable ? this.activeVariable.id : null;
+      this.selectCycle(newestId, {
+        preferredModelId: keepModelId,
+        preferredVarId: keepVarId,
+        tourScope: keepTour,
+        preserveView: !keepTour,
+      });
+      if (keepAuto && !keepTour) {
+        this.autoModelMode = true;
+        this._scheduleAutoModelEval(60);
+      }
+      return;
+    }
+
+    const updatedCycle = cycles.find((c) => c.id === prevCycleId);
+    if (!updatedCycle) return;
+
+    this.dom.cycleSelect.value = prevCycleId;
+    const nextExportKey = `${updatedCycle.export_id || ""}:${updatedCycle.exported_at || ""}:${(updatedCycle.models || []).length}`;
+    if (nextExportKey === prevExportKey) return;
+
+      console.info(`[Dusty Earth] Refreshing active forecast cycle (${prevCycleId}) with updated models/timesteps.`);
+    updatedCycle.models = this._normalizeCycleModels(updatedCycle);
+    this.activeCycle = updatedCycle;
+    if (this.probe) {
+      this.probe.setCycleInitTime(updatedCycle.init_time);
+    }
+    this._populateModels(updatedCycle.models);
+    if (this.dom.settingRnTourBtn) {
+      this.dom.settingRnTourBtn.hidden = this._getTourPlaylist("radionuclide").length === 0;
+    }
+
+    if (this.activeModel) {
+      const updatedModel = updatedCycle.models.find((m) => m.id === this.activeModel.id);
+      if (updatedModel) {
+        const targetUtc = this.timeline ? this.timeline.getPlayheadIso() : null;
+        this.activeModel = updatedModel;
+        this.probe.setModelMeta(updatedModel);
+        if (this.timeline) {
+          this.timeline.setTimesteps(updatedModel.timesteps || [], true, updatedCycle.init_time);
+          if (targetUtc) {
+            this.timeline.syncToUtc(targetUtc, false);
+          }
+        }
+        const frameTs = this.timeline ? this.timeline.getCurrentTimestep() : null;
+        if (frameTs) {
+          this.loadTimestep(frameTs);
+        }
+      } else {
+        const fallback = updatedCycle.models[0];
+        if (fallback) {
+          this.selectModel(fallback.id, { fromAuto: this.autoModelMode, fitView: false });
+        }
+      }
+    }
+
+    if (this.autoModelMode && !this.tourScope) {
+      this._scheduleAutoModelEval(80);
+    }
   }
 
   _runProgrammaticCamera(actionFn, fallbackMs = 1250) {
@@ -366,7 +598,10 @@ class DustyApp {
     }
   }
 
-  selectCycle(cycleId, { preferredModelId = null, preferredVarId = null, tourScope = undefined } = {}) {
+  selectCycle(
+    cycleId,
+    { preferredModelId = null, preferredVarId = null, tourScope = undefined, preserveView = false } = {}
+  ) {
     const cycle = this.manifest.cycles.find((c) => c.id === cycleId) || this.manifest.cycles[0];
     if (!cycle) return;
 
@@ -381,6 +616,10 @@ class DustyApp {
     cycle.models = this._normalizeCycleModels(cycle);
     this.activeCycle = cycle;
     this.activeModel = null;
+    this._closeRnSitesPopover();
+    if (this.probe) {
+      this.probe.setCycleInitTime(cycle.init_time);
+    }
     this.dom.cycleSelect.value = cycle.id;
 
     this._populateModels(cycle.models);
@@ -396,7 +635,7 @@ class DustyApp {
       this.tourScope = null;
       this.autoModelMode = false;
       if (this.timeline) this.timeline.setTourMode(false);
-      this.selectModel(explicitModel.id, { fromAuto: false, fitView: true, preferredVarId });
+      this.selectModel(explicitModel.id, { fromAuto: false, fitView: !preserveView, preferredVarId });
       return;
     }
 
@@ -416,7 +655,7 @@ class DustyApp {
     this.autoModelMode = true;
     if (this.timeline) this.timeline.setTourMode(false);
     const startModel = cycle.models.find((m) => m.id === cycle.default_model) || cycle.models[0];
-    this.selectModel(startModel.id, { fromAuto: true, fitView: true, preferredVarId });
+    this.selectModel(startModel.id, { fromAuto: true, fitView: !preserveView, preferredVarId });
   }
 
   _getTourPlaylist(scope = "standard") {
@@ -1004,11 +1243,15 @@ class DustyApp {
     }
   }
 
+  _isRnCategory(cat) {
+    return cat === "radionuclide" || cat === "rn_stakeholder";
+  }
+
   _resolvePreferredVariable(vars, preferredVarId, isRnModel) {
     if (!Array.isArray(vars) || vars.length === 0) return null;
     const desired = preferredVarId || (isRnModel ? this._preferredRnVarId : this._preferredAtmoVarId);
     if (desired) {
-      const direct = vars.find((v) => v.id === desired && (!isRnModel || v.category === "radionuclide"));
+      const direct = vars.find((v) => v.id === desired && (!isRnModel || this._isRnCategory(v.category)));
       if (direct) return direct;
       if (!isRnModel) {
         const synonymGroups = [
@@ -1025,12 +1268,12 @@ class DustyApp {
         }
       }
     }
-    if (this.activeVariable && (!isRnModel || this.activeVariable.category === "radionuclide")) {
+    if (this.activeVariable && (!isRnModel || this._isRnCategory(this.activeVariable.category))) {
       const currSame = vars.find((v) => v.id === this.activeVariable.id);
       if (currSame) return currSame;
     }
     const fallbacks = isRnModel
-      ? ["rn_i131_sfc", "rn_cs137_sfc"]
+      ? ["rn_i131_sfc", "rn_i131_toa", "rn_iaea_screening", "rn_cs137_sfc"]
       : ["wind10m", "pm25", "no2", "sconc_dust"];
     for (const fid of fallbacks) {
       const hit = vars.find((v) => v.id === fid);
@@ -1064,6 +1307,9 @@ class DustyApp {
 
     this._queuedPlayTimestep = null;
     this.activeModel = model;
+    if (!wasSameModel) {
+      this._closeRnSitesPopover();
+    }
     this.scalarLayer.setDomainOutline(modelIndex > 0);
     this.probe.setModelMeta(model);
 
@@ -1337,6 +1583,19 @@ class DustyApp {
       cldfra: "☁️",
       swdown: "☀️",
       swnet: "🔆",
+      // Stakeholder & IAEA emergency diagnostics
+      rn_i131_toa: "⏱️",
+      rn_cs137_toa: "⏱️",
+      rn_i131_duration: "⏳",
+      rn_iaea_screening: "🚨",
+      rn_dose_thyroid_child: "🧒",
+      rn_dose_effective_7d: "🛡️",
+      rn_i131_leafy_oil7: "🥬",
+      rn_cs137_leafy_oil7: "🥬",
+      rn_i131_tic: "📈",
+      rn_cs137_tic: "📈",
+      rn_breakeven_release: "⚖️",
+      // Physics diagnostics
       rn_i131_sfc: "☢️",
       rn_i131_col: "☢️",
       rn_i131_dep: "⚠️",
@@ -1352,7 +1611,8 @@ class DustyApp {
     };
 
     const categoryMeta = [
-      { key: "radionuclide", label: "☢ Radionuclide", match: (c) => c === "radionuclide" },
+      { key: "rn_stakeholder", label: "🚨 Emergency & Stakeholder", match: (c) => c === "rn_stakeholder" },
+      { key: "radionuclide", label: "☢️ Radionuclide Physics", match: (c) => c === "radionuclide" },
       { key: "particulates", label: "Particulates & Dust", match: (c) => c === "aerosol" || c === "dust" },
       { key: "chemistry", label: "Trace Gases", match: (c) => c === "chemistry" },
       { key: "ghg", label: "GHGs", match: (c) => c === "ghg" },
@@ -1396,6 +1656,25 @@ class DustyApp {
         });
       } else if (cat.key === "ghg") {
         const order = ["co2", "ch4"];
+        groupVars.sort((a, b) => {
+          const ia = order.indexOf(a.id);
+          const ib = order.indexOf(b.id);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+      } else if (cat.key === "rn_stakeholder") {
+        const order = [
+          "rn_i131_toa",
+          "rn_cs137_toa",
+          "rn_i131_duration",
+          "rn_iaea_screening",
+          "rn_dose_thyroid_child",
+          "rn_dose_effective_7d",
+          "rn_i131_leafy_oil7",
+          "rn_cs137_leafy_oil7",
+          "rn_i131_tic",
+          "rn_cs137_tic",
+          "rn_breakeven_release",
+        ];
         groupVars.sort((a, b) => {
           const ia = order.indexOf(a.id);
           const ib = order.indexOf(b.id);
@@ -1474,7 +1753,7 @@ class DustyApp {
 
     const isRnModel =
       String((this.activeModel && this.activeModel.model_family) || "").toLowerCase() === "radionuclide" ||
-      v.category === "radionuclide";
+      this._isRnCategory(v.category);
     if (isRnModel) {
       this._preferredRnVarId = v.id;
     } else {
@@ -1497,6 +1776,131 @@ class DustyApp {
     }
   }
 
+  _formatCompactMetric(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return "0";
+    if (n < 0.01 || n >= 1e4) return n.toExponential(1).replace("+", "");
+    return n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+  }
+
+  _closeRnSitesPopover() {
+    const pop = document.getElementById("rn-sites-popover");
+    if (pop) pop.hidden = true;
+    const btn = document.getElementById("btn-rn-sites");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  _renderRnSitesPopover(meta) {
+    if (!this.dom.legendDock || !meta || !meta.stakeholder || !Array.isArray(meta.stakeholder.qatar_sites)) {
+      return null;
+    }
+    let pop = document.getElementById("rn-sites-popover");
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.id = "rn-sites-popover";
+      pop.className = "rn-sites-popover";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "Qatar Receptor Stakeholder Summary");
+      pop.hidden = true;
+      this.dom.legendDock.appendChild(pop);
+    }
+
+    const st = meta.stakeholder;
+    const plantLabel = meta.plant_name || meta.plant_id || "Scenario";
+    const sites = st.qatar_sites;
+    const rising = Array.isArray(st.rising_sites) ? st.rising_sites : [];
+    const assessed = st.assessed_release_bq || {};
+    const iRelTxt = assessed.I131 ? this._formatCompactMetric(assessed.I131) : "—";
+    const cRelTxt = assessed.Cs137 ? this._formatCompactMetric(assessed.Cs137) : "—";
+
+    const rowsHtml = sites
+      .map((s) => {
+        const toaTxt = s.i131_arrival_h != null ? `T+${s.i131_arrival_h}h` : "No arrival";
+        const peakTxt = s.i131_peak_bq_m3 > 0 ? this._formatCompactMetric(s.i131_peak_bq_m3) : "0";
+        const thyTxt = s.thyroid_child_msv > 0 ? this._formatCompactMetric(s.thyroid_child_msv) : "0";
+        const effTxt = s.effective_7d_adult_msv > 0 ? this._formatCompactMetric(s.effective_7d_adult_msv) : "0";
+        const band = String(s.iaea_band || "none").toLowerCase();
+        const bandLabel =
+          band === "act"
+            ? "ACT"
+            : band === "prepare"
+            ? "Prepare"
+            : band === "monitor"
+            ? "Monitor"
+            : band === "detectable"
+            ? "Detect."
+            : "None";
+        const riseMark = s.i131_rising_at_end
+          ? '<span class="rn-rise-mark" title="Concentration still rising at forecast end">↑</span>'
+          : "";
+        return `<tr class="rn-site-row" data-lat="${s.lat}" data-lon="${s.lon}" title="Center map on ${this._escapeHtml(s.site)}">
+          <td class="rn-site-name">${this._escapeHtml(s.site)}${riseMark}</td>
+          <td class="rn-num">${toaTxt}</td>
+          <td class="rn-num">${peakTxt}</td>
+          <td class="rn-num">${thyTxt}</td>
+          <td class="rn-num">${effTxt}</td>
+          <td><span class="rn-band-badge rn-band-${this._escapeHtml(band)}">${bandLabel}</span></td>
+        </tr>`;
+      })
+      .join("");
+
+    const warnHtml =
+      rising.length > 0
+        ? `<div class="rn-sites-warn">Note: I-131 rising at forecast end at ${this._escapeHtml(rising.join(", "))} (exposure/dose lower bound).</div>`
+        : "";
+
+    pop.innerHTML = `
+      <div class="rn-sites-head">
+        <div>
+          <div class="rn-sites-title">☢️ Qatar Receptors · ${this._escapeHtml(plantLabel)}</div>
+          <div class="rn-sites-sub">Assessed release: I-131 ${iRelTxt} Bq · Cs-137 ${cRelTxt} Bq (screening only)</div>
+        </div>
+        <button type="button" id="btn-rn-sites-close" class="rn-sites-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="rn-sites-table-wrap">
+        <table class="rn-sites-table">
+          <thead>
+            <tr>
+              <th>Site</th>
+              <th>I-131 TOA</th>
+              <th>Peak Bq/m³</th>
+              <th>Thy (1y) mSv</th>
+              <th>Eff (7d) mSv</th>
+              <th>IAEA</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+      ${warnHtml}
+    `;
+
+    const closeBtn = pop.querySelector("#btn-rn-sites-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._closeRnSitesPopover();
+      });
+    }
+    pop.querySelectorAll(".rn-site-row").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const la = Number(tr.dataset.lat);
+        const lo = Number(tr.dataset.lon);
+        if (this.mapEngine && this.mapEngine.map && Number.isFinite(la) && Number.isFinite(lo)) {
+          this.disableTourMode("rn-site-focus");
+          this._runProgrammaticCamera(() => {
+            this.mapEngine.map.easeTo({
+              center: [lo, la],
+              zoom: Math.max(this.mapEngine.map.getZoom(), 7.8),
+              duration: 700,
+            });
+          }, 900);
+        }
+      });
+    });
+    return pop;
+  }
+
   _updateLegend(v) {
     const formatTick = (val) => {
       if (v.log_scale && val > 0 && (val < 0.01 || val >= 1e4)) {
@@ -1505,7 +1909,13 @@ class DustyApp {
       return String(val);
     };
     this.dom.legendTitle.textContent = v.short_name || v.name;
-    this.dom.legendUnits.textContent = v.log_scale ? `[${v.units}, log₁₀]` : `[${v.units}]`;
+    this.dom.legendUnits.textContent = v.is_static
+      ? v.log_scale
+        ? `[${v.units}, log₁₀ summary]`
+        : `[${v.units}, cycle summary]`
+      : v.log_scale
+      ? `[${v.units}, log₁₀]`
+      : `[${v.units}]`;
     this.dom.legendMin.textContent = `${formatTick(v.vmin)} ${v.units}`;
     this.dom.legendMax.textContent = `${formatTick(v.vmax)} ${v.units}`;
 
@@ -1525,18 +1935,45 @@ class DustyApp {
         if (!rnEl) {
           rnEl = document.createElement("div");
           rnEl.id = "legend-rn-summary";
-          rnEl.style.cssText =
-            "margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.12);font-size:0.72rem;line-height:1.35;color:#fda4af;";
+          rnEl.className = "legend-rn-summary";
           this.dom.legendDock.appendChild(rnEl);
         }
-        const i131 = meta.nuclides.I131 || {};
-        const arrTxt = i131.doha_arrival_hour != null ? `T+${i131.doha_arrival_hour}h` : "none (0 Bq/m³)";
-        const peakVal = Number(i131.doha_sfc_peak_bq_m3 || 0);
-        const peakTxt = peakVal > 0 ? peakVal.toExponential(1) : "0";
-        rnEl.textContent = `Hypothetical (${meta.plant_name || meta.plant_id}) · Doha I-131 arrival: ${arrTxt} · peak: ${peakTxt} Bq/m³`;
-        rnEl.style.display = "block";
-      } else if (rnEl) {
-        rnEl.style.display = "none";
+        const st = meta.stakeholder;
+        if (st && Array.isArray(st.qatar_sites) && st.qatar_sites.length > 0) {
+          const firstArr = st.first_qatar_arrival;
+          const firstTxt = firstArr
+            ? `First Qatar: ${firstArr.site} (T+${firstArr.arrival_h}h)`
+            : "No Qatar arrival in window";
+          const worst = st.worst_qatar_site || {};
+          const worstBand = worst.iaea_band && worst.iaea_band !== "none" ? ` · IAEA: ${worst.iaea_band.toUpperCase()}` : "";
+          rnEl.innerHTML = `
+            <span class="legend-rn-text">${this._escapeHtml(firstTxt + worstBand)}</span>
+            <button type="button" id="btn-rn-sites" class="rn-sites-btn" aria-expanded="false">Qatar Sites (${st.qatar_sites.length}) ▾</button>
+          `;
+          this._renderRnSitesPopover(meta);
+          const sitesBtn = rnEl.querySelector("#btn-rn-sites");
+          if (sitesBtn) {
+            sitesBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const pop = document.getElementById("rn-sites-popover");
+              if (!pop) return;
+              const willOpen = pop.hidden;
+              pop.hidden = !willOpen;
+              sitesBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+            });
+          }
+        } else {
+          const i131 = meta.nuclides.I131 || {};
+          const arrTxt = i131.doha_arrival_hour != null ? `T+${i131.doha_arrival_hour}h` : "none (0 Bq/m³)";
+          const peakVal = Number(i131.doha_sfc_peak_bq_m3 || 0);
+          const peakTxt = peakVal > 0 ? peakVal.toExponential(1) : "0";
+          rnEl.textContent = `Hypothetical (${meta.plant_name || meta.plant_id}) · Doha I-131 arrival: ${arrTxt} · peak: ${peakTxt} Bq/m³`;
+          this._closeRnSitesPopover();
+        }
+        rnEl.style.display = "flex";
+      } else {
+        if (rnEl) rnEl.style.display = "none";
+        this._closeRnSitesPopover();
       }
     }
   }
@@ -1706,6 +2143,7 @@ class DustyApp {
 
   _bindEvents() {
     this.dom.cycleSelect.addEventListener("change", (e) => {
+      this._urlPinnedCycleId = null;
       this.disableTourMode("cycle-select");
       this.selectCycle(e.target.value, { tourScope: null });
     });
@@ -1761,9 +2199,18 @@ class DustyApp {
     }
 
     document.addEventListener("pointerdown", (e) => {
-      if (!this.isModelCatalogOpen) return;
-      if (this.dom.modelSelectorWrap && !this.dom.modelSelectorWrap.contains(e.target)) {
+      if (this.isModelCatalogOpen && this.dom.modelSelectorWrap && !this.dom.modelSelectorWrap.contains(e.target)) {
         this.closeModelCatalog();
+      }
+      const rnPop = document.getElementById("rn-sites-popover");
+      const rnBtn = document.getElementById("btn-rn-sites");
+      if (
+        rnPop &&
+        !rnPop.hidden &&
+        !rnPop.contains(e.target) &&
+        (!rnBtn || !rnBtn.contains(e.target))
+      ) {
+        this._closeRnSitesPopover();
       }
     });
 
@@ -1940,6 +2387,12 @@ class DustyApp {
         if (this.dom.settingsPanel && this.dom.settingsPanel.classList.contains("open")) {
           e.preventDefault();
           this.dom.settingsPanel.classList.remove("open");
+          return;
+        }
+        const rnPop = document.getElementById("rn-sites-popover");
+        if (rnPop && !rnPop.hidden) {
+          e.preventDefault();
+          this._closeRnSitesPopover();
           return;
         }
         if (this.isModelCatalogOpen) {

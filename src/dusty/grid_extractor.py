@@ -635,6 +635,7 @@ def extract_timestamps(ds: xr.Dataset, fallback_start: datetime, file_index: int
                         tzinfo=timezone.utc
                     )
 
+            unfilled_ts = datetime(1900, 1, 1, tzinfo=timezone.utc)
             out = []
             for v in vals:
                 if isinstance(v, np.datetime64):
@@ -643,7 +644,14 @@ def extract_timestamps(ds: xr.Dataset, fallback_start: datetime, file_index: int
                 elif isinstance(v, datetime):
                     out.append(v if v.tzinfo else v.replace(tzinfo=timezone.utc))
                 elif isinstance(v, (int, float, np.number)) and ref_dt is not None:
-                    out.append(ref_dt + timedelta(seconds=float(v) * unit_scale))
+                    sec = float(v) * unit_scale
+                    if not np.isfinite(sec) or abs(sec) > 3.1536e9:
+                        out.append(unfilled_ts)
+                    else:
+                        try:
+                            out.append(ref_dt + timedelta(seconds=sec))
+                        except (OverflowError, ValueError):
+                            out.append(unfilled_ts)
                 elif hasattr(v, "year") and hasattr(v, "month") and hasattr(v, "day"):
                     out.append(datetime(v.year, v.month, v.day, v.hour, v.minute, v.second, tzinfo=timezone.utc))
                 else:

@@ -361,7 +361,7 @@ def _discover_models(
                 cycle_id, cycle_dt = parse_cycle_id(clean)
             else:
                 ts_list = extract_timestamps(ds0, datetime.now(timezone.utc))
-                first_dt = ts_list[0]
+                first_dt = next((t for t in ts_list if t.year > 1900), ts_list[0])
                 cycle_id = first_dt.strftime("%Y%m%d_%H")
                 cycle_dt = first_dt.replace(minute=0, second=0, microsecond=0)
 
@@ -602,6 +602,16 @@ def _is_field_valid_at_t0(ds: xr.Dataset, var_cfg: VariableConfig, static_ds: Op
             except Exception:
                 continue
     return False
+
+
+def _is_static_2d_var(ds: xr.Dataset, var_cfg: VariableConfig) -> bool:
+    """Return True when the matched NetCDF variable has no time dimension (cycle-summary 2D map)."""
+    if var_cfg.is_vector:
+        return False
+    mvar = next((v for v in var_cfg.candidate_vars if v in ds.data_vars), None)
+    if not mvar:
+        return False
+    return not any(td in ds[mvar].dims for td in ("Time", "time", "valid_time"))
 
 
 def _write_array_bin(arr: np.ndarray, out_path: Path, use_uint16: bool) -> Dict[str, Any]:
@@ -931,11 +941,13 @@ def export_forecast(
             print(f"[Dusty Earth] WARNING: No valid matched variables for model {sp.id}; skipping.")
             continue
 
-        # Ensure grid_meta.has_nan_mask reflects actual NaN presence in primary variable
         static_ds = open_dataset_safe(sp.static_file) if sp.static_file else None
         try:
             with open_dataset_safe(sp.files[0]) as ds0:
-                probe_var = primary_vars[0] if primary_vars else aux_vars[0]
+                static_primary_vars = [c for c in primary_vars if _is_static_2d_var(ds0, c)]
+                dynamic_primary_vars = [c for c in primary_vars if not _is_static_2d_var(ds0, c)]
+                # Ensure grid_meta.has_nan_mask reflects actual NaN presence in primary variable
+                probe_var = dynamic_primary_vars[0] if dynamic_primary_vars else (primary_vars[0] if primary_vars else aux_vars[0])
                 if primary_vars:
                     test_ext = extract_variable_field(ds0, probe_var, time_idx=0, static_ds=static_ds)
                     if test_ext.has_nans:
@@ -974,7 +986,7 @@ def export_forecast(
                         "model_id": sp.id,
                         "lead_seconds": lead_seconds,
                         "valid_iso": valid_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        "primary_var_configs": primary_vars,
+                        "primary_var_configs": dynamic_primary_vars,
                         "aux_var_configs": aux_vars,
                         "output_dir": str(out_dir),
                         "aux_file_path": str(sp.aux_file) if sp.aux_file else None,
@@ -983,6 +995,9 @@ def export_forecast(
                     })
 
         n_tasks = len(tasks)
+        if n_tasks == 0:
+            print(f"[Dusty Earth] WARNING: No populated valid timesteps for model {sp.id}; skipping.")
+            continue
         total_cell_steps = grid_meta.nx * grid_meta.ny * max(1, n_tasks)
         is_log_or_rn = (sp.model_family == "radionuclide") or any(v.log_scale for v in all_model_vars)
         use_uint16 = (not is_log_or_rn) and (
@@ -1024,6 +1039,9 @@ def export_forecast(
                 and prev_enc == encoding_label
             )
 
+        static_files_map: Dict[str, Dict[str, Any]] = {}
+        static_stats_map: Dict[str, Dict[str, Any]] = {}
+
         if not prev_compat:
             shutil.rmtree(out_dir / "cycles" / cycle_id / sp.id, ignore_errors=True)
             pending_tasks = list(tasks)
@@ -1039,7 +1057,7 @@ def export_forecast(
                     and (not t["include_stats"] or bool(prev_ts.get("stats")))
                 ):
                     files_map = prev_ts.get("files", {})
-                    if all(vc.id in files_map for vc in primary_vars):
+                    if all(vc.id in files_map for vc in dynamic_primary_vars):
                         rel_paths: List[str] = []
                         for finfo in files_map.values():
                             if not isinstance(finfo, dict):
@@ -1065,6 +1083,54 @@ def export_forecast(
                 else:
                     pending_tasks.append(t)
 
+        # Export static 2D cycle-summary variables once per model (shared across all timesteps)
+        if static_primary_vars:
+            static_ds = open_dataset_safe(sp.static_file) if sp.static_file else None
+            src0_path = sp.files[0]
+            src0_mtime_ns = src0_path.stat().st_mtime_ns
+            prev_files_0 = prev_timesteps[0].get("files", {}) if prev_compat and prev_timesteps else {}
+            prev_stats_0 = prev_timesteps[0].get("stats", {}) if prev_compat and prev_timesteps else {}
+            try:
+                with open_dataset_safe(src0_path) as ds0:
+                    rcache0 = get_regrid_cache(ds0, static_ds=static_ds)
+                    for var_cfg in static_primary_vars:
+                        static_rel = f"cycles/{cycle_id}/{sp.id}/{var_cfg.id}/static.bin"
+                        static_out_fp = out_dir / static_rel
+                        prev_entry = prev_files_0.get(var_cfg.id) if isinstance(prev_files_0, dict) else None
+                        can_reuse_static = (
+                            prev_compat
+                            and isinstance(prev_entry, dict)
+                            and prev_entry.get("scalar") == static_rel
+                            and static_out_fp.is_file()
+                            and static_out_fp.stat().st_size > 0
+                            and static_out_fp.stat().st_mtime_ns >= src0_mtime_ns
+                        )
+                        if can_reuse_static:
+                            static_files_map[var_cfg.id] = dict(prev_entry)
+                            if isinstance(prev_stats_0, dict) and var_cfg.id in prev_stats_0:
+                                static_stats_map[var_cfg.id] = dict(prev_stats_0[var_cfg.id])
+                            continue
+                        try:
+                            extracted = extract_variable_field(
+                                ds0,
+                                var_cfg,
+                                time_idx=None,
+                                regrid_cache=rcache0,
+                                static_ds=static_ds,
+                            )
+                        except Exception:
+                            continue
+                        enc_meta = _write_array_bin(extracted.scalar, static_out_fp, use_uint16=use_uint16)
+                        static_files_map[var_cfg.id] = {"scalar": static_rel, "static": True, **enc_meta}
+                        static_stats_map[var_cfg.id] = {
+                            "min": extracted.min_val,
+                            "max": extracted.max_val,
+                            "mean": extracted.mean_val,
+                        }
+            finally:
+                if static_ds is not None:
+                    static_ds.close()
+
         if reused_results:
             print(
                 f"[Dusty Earth] [{sp.id}] Reused {len(reused_results)} cached timestep(s); "
@@ -1086,6 +1152,15 @@ def export_forecast(
                 future_to_batch = {executor.submit(_export_timestep_batch_task, b): b for b in batches}
                 for fut in concurrent.futures.as_completed(future_to_batch):
                     timesteps_results.extend(fut.result())
+
+        if static_files_map:
+            for ts in timesteps_results:
+                files_map = ts.setdefault("files", {})
+                stats_map = ts.get("stats")
+                for vid, finfo in static_files_map.items():
+                    files_map[vid] = dict(finfo)
+                    if isinstance(stats_map, dict) and vid in static_stats_map:
+                        stats_map[vid] = dict(static_stats_map[vid])
 
         timesteps_results.sort(key=lambda x: x["lead_seconds"])
 
@@ -1146,6 +1221,36 @@ def export_forecast(
     return manifest_path
 
 
+def format_cycle_label(cycle_dt: datetime) -> str:
+    """Format cycle timestamp into a clean date ('2026-11-26', or '2026-11-26 12:00' if non-00Z)."""
+    if cycle_dt.hour == 0 and cycle_dt.minute == 0:
+        return cycle_dt.strftime("%Y-%m-%d")
+    return cycle_dt.strftime("%Y-%m-%d %H:%M")
+
+
+def write_manifest_meta(output_dir: Path, manifest_payload: Dict[str, Any]) -> Path:
+    """Atomically write lightweight (~200B) manifest_meta.json for zero-overhead frontend polling."""
+    meta_payload = {
+        "generated_at": manifest_payload.get("generated_at", ""),
+        "default_cycle": manifest_payload.get("default_cycle"),
+        "cycles": [
+            {
+                "id": c.get("id"),
+                "export_id": c.get("export_id", ""),
+                "exported_at": c.get("exported_at", ""),
+                "model_count": len(c.get("models") or []),
+            }
+            for c in (manifest_payload.get("cycles") or [])
+        ],
+    }
+    meta_file = output_dir / "manifest_meta.json"
+    tmp_meta = output_dir / "manifest_meta.json.tmp"
+    with open(tmp_meta, "w", encoding="utf-8") as f:
+        json.dump(meta_payload, f, separators=(",", ":"))
+    tmp_meta.replace(meta_file)
+    return meta_file
+
+
 def update_manifest(
     output_dir: Path,
     cycle_id: str,
@@ -1166,6 +1271,8 @@ def update_manifest(
                 for c in data.get("cycles", []):
                     cid = c.get("id")
                     if cid and (output_dir / "cycles" / cid).exists():
+                        _, parsed_dt = parse_cycle_id(cid)
+                        c["label"] = format_cycle_label(parsed_dt)
                         existing_cycles[cid] = c
         except Exception as e:
             print(f"[Dusty Earth] Notice: Rebuilding manifest.json ({e})")
@@ -1192,7 +1299,7 @@ def update_manifest(
     export_id = str(int(now_utc.timestamp() * 1000))
     existing_cycles[cycle_id] = {
         "id": cycle_id,
-        "label": f"{cycle_dt.strftime('%Y-%m-%d %H:%M')} UTC ({cycle_id})",
+        "label": format_cycle_label(cycle_dt),
         "init_time": cycle_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "exported_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "export_id": export_id,
@@ -1217,4 +1324,5 @@ def update_manifest(
     with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(manifest_payload, f, separators=(",", ":"))
     tmp_file.replace(manifest_file)
+    write_manifest_meta(output_dir, manifest_payload)
     return manifest_file

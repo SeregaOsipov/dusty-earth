@@ -150,12 +150,12 @@ def create_synthetic_palm_run(
 
     x = (np.arange(nx, dtype=np.float64) + 0.5) * dx_m
     y = (np.arange(ny, dtype=np.float64) + 0.5) * dx_m
-    t_sec = np.array([60.0, 120.0, 180.0], dtype=np.float64)
+    t_sec = np.array([60.0, 120.0, 180.0, 9.969209968386869e36], dtype=np.float64)
 
-    kc_no2 = np.full((3, 2, ny, nx), 0.025, dtype=np.float32)
-    u = np.full((3, 2, ny, nx), 2.5, dtype=np.float32)
-    v = np.full((3, 2, ny, nx), -1.2, dtype=np.float32)
-    ta = np.full((3, 2, ny, nx), 26.5, dtype=np.float32)
+    kc_no2 = np.full((4, 2, ny, nx), 0.025, dtype=np.float32)
+    u = np.full((4, 2, ny, nx), 2.5, dtype=np.float32)
+    v = np.full((4, 2, ny, nx), -1.2, dtype=np.float32)
+    ta = np.full((4, 2, ny, nx), 26.5, dtype=np.float32)
 
     # Carve a synthetic building block in the center with NaNs
     r0, r1 = ny // 3, ny // 2
@@ -257,6 +257,11 @@ def test_single_model_and_http_serving() -> None:
         assert manifest.get("app") == "Dusty Earth"
         cycle = manifest["cycles"][0]
         assert cycle["id"] == "20261022_00"
+        assert cycle["label"] == "2026-10-22", f"Unexpected cycle label: {cycle['label']}"
+        assert (web_out / "manifest_meta.json").is_file(), "Missing manifest_meta.json"
+        meta = json.loads((web_out / "manifest_meta.json").read_text(encoding="utf-8"))
+        assert meta["default_cycle"] == "20261022_00"
+        assert meta["cycles"][0]["id"] == "20261022_00"
         assert str(cycle.get("export_id", "")).isdigit(), f"Missing export_id on cycle: {cycle.keys()}"
         assert len(cycle["models"]) == 1
         grid = cycle["grid"]
@@ -299,8 +304,11 @@ def test_single_model_and_http_serving() -> None:
         index_html = (web_out / "index.html").read_text(encoding="utf-8")
         assert "js/app.js?v=" in index_html and "css/styles.css?v=" in index_html
         assert 'id="domain-preview-card"' in index_html and 'id="domain-preview-overlay"' in index_html
+        assert "omer-abedrabboh" in index_html and "rajeswari-jayarajan-roshini" in index_html
+        assert "dusty.earth" not in index_html and ">Cycle<" not in index_html
         app_js = (web_out / "js" / "app.js").read_text(encoding="utf-8")
         assert "_groupModelsByFamily" in app_js and "setPreviewDomains" in app_js
+        assert "_checkForManifestUpdate" in app_js and "_formatCycleLabel" in app_js
         assert "./scalar-layer.js?v=" in app_js
 
         handler = http.server.SimpleHTTPRequestHandler
@@ -368,6 +376,7 @@ def test_multidomain_15min_and_config_agnostic_palm() -> None:
 
         # Verify PALM NaN building cutout, native quad, dissolved 3D buildings, and canopy
         palm_1m = models[-1]
+        assert len(palm_1m["timesteps"]) == 3, f"Expected unfilled 9.969e36 slot skipped, got {len(palm_1m['timesteps'])}"
         assert palm_1m["grid"]["has_nan_mask"] is True
         assert isinstance(palm_1m["grid"].get("canvas_quad"), list) and len(palm_1m["grid"]["canvas_quad"]) == 4
         assert palm_1m.get("buildings_3d") is not None, "Expected buildings_3d metadata for 1m static driver"
@@ -489,6 +498,10 @@ def test_radionuclide_co_registration_and_defaults() -> None:
         col[1, 8, 8] = 5.0e4
         pct_nan_t0 = np.full((nt, ny, nx), np.nan, dtype=np.float32)
         pct_nan_t0[1, 8, 8] = 75.0
+        toa_2d = np.full((ny, nx), np.nan, dtype=np.float32)
+        toa_2d[8, 8] = 1.0
+        be_2d = np.full((ny, nx), np.nan, dtype=np.float32)
+        be_2d[8, 8] = 2.5e16
 
         for pid, pname in (("bushehr", "Bushehr NPP"), ("barakah", "Barakah NPP")):
             rn_ds = xr.Dataset(
@@ -511,6 +524,10 @@ def test_radionuclide_co_registration_and_defaults() -> None:
                     "rn_cs137_col": (("Time", "south_north", "west_east"), col * 0.1, {"units": "Bq m-2"}),
                     "rn_cs137_dep": (("Time", "south_north", "west_east"), col * 0.02, {"units": "Bq m-2"}),
                     "rn_cs137_coarse_pct": (("Time", "south_north", "west_east"), pct_nan_t0 * 0.3, {"units": "%"}),
+                    "rn_i131_toa": (("south_north", "west_east"), toa_2d, {"units": "h"}),
+                    "rn_breakeven_release": (("south_north", "west_east"), be_2d, {"units": "Bq"}),
+                    "rn_dose_thyroid_child": (("Time", "south_north", "west_east"), sfc * 0.01, {"units": "mSv"}),
+                    "rn_iaea_screening": (("Time", "south_north", "west_east"), pct_nan_t0 * 1e-3, {"units": "ratio"}),
                 },
                 attrs={
                     "DX": np.float32(10000.0),
@@ -546,6 +563,14 @@ def test_radionuclide_co_registration_and_defaults() -> None:
         rn_vars = {v["id"]: v for v in rn_b["variables"]}
         assert "rn_i131_sfc" in rn_vars and rn_vars["rn_i131_sfc"]["log_scale"] is True
         assert "rn_i131_gas_pct" in rn_vars, "Expected t=0 NaN percentage variable to be discovered via t>0 probe"
+        assert rn_vars["rn_i131_toa"]["category"] == "rn_stakeholder"
+        assert rn_vars["rn_i131_toa"]["is_static"] is True
+        assert rn_vars["rn_dose_thyroid_child"]["iaea_limit"] == 50.0
+        assert rn_b["timesteps"][0]["files"]["rn_i131_toa"]["scalar"] == "cycles/20261114_00/rn_bushehr/rn_i131_toa/static.bin"
+        assert rn_b["timesteps"][1]["files"]["rn_i131_toa"]["scalar"] == "cycles/20261114_00/rn_bushehr/rn_i131_toa/static.bin"
+        assert rn_b["timesteps"][1]["files"]["rn_i131_toa"]["encoding"] == "float32"
+        assert (web_out / "cycles/20261114_00/rn_bushehr/rn_i131_toa/static.bin").is_file()
+        assert not (web_out / "cycles/20261114_00/rn_bushehr/rn_i131_toa/s000000.bin").exists()
         assert rn_b["timesteps"][1]["files"]["rn_i131_sfc"]["encoding"] == "float32"
         print("  -> Test 4 PASSED.")
 

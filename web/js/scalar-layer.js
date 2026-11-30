@@ -563,8 +563,10 @@ export class ScalarLayer {
       for (let i = 0; i < len; i++) {
         const val = buffer[i];
         if (isLog) {
-          if (!Number.isFinite(val) || val <= 0 || val < vmin) {
+          if (!Number.isFinite(val) || val <= 0) {
             data32[i] = 0;
+          } else if (val <= vmin) {
+            data32[i] = lut32[0];
           } else if (val >= vmax) {
             data32[i] = lut32[255];
           } else {
@@ -591,8 +593,10 @@ export class ScalarLayer {
         for (let c = 0; c < nx; c += stride) {
           const val = buffer[rowOffset + c];
           if (isLog) {
-            if (!Number.isFinite(val) || val <= 0 || val < vmin) {
+            if (!Number.isFinite(val) || val <= 0) {
               data32[outIdx++] = 0;
+            } else if (val <= vmin) {
+              data32[outIdx++] = lut32[0];
             } else if (val >= vmax) {
               data32[outIdx++] = lut32[255];
             } else {
