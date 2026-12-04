@@ -14,6 +14,7 @@ export class WeatherProbe {
     this.scalarLayer = scalarLayer;
     this.windParticles = windParticles;
     this.buildingsLayer = null;
+    this.oilParticlesLayer = null;
 
     this.coordsEl = this.el.querySelector(".probe-coords");
     this.scalarEl = this.el.querySelector(".probe-scalar");
@@ -42,6 +43,19 @@ export class WeatherProbe {
 
   setBuildingsLayer(buildingsLayer) {
     this.buildingsLayer = buildingsLayer;
+  }
+
+  setOilParticlesLayer(oilParticlesLayer) {
+    this.oilParticlesLayer = oilParticlesLayer;
+  }
+
+  _bonnLabel(um) {
+    if (!Number.isFinite(um) || um < 0.04) return "Trace (<0.04 µm)";
+    if (um < 0.3) return "Code 1 (Silver Sheen)";
+    if (um < 5.0) return "Code 2 (Rainbow)";
+    if (um < 50.0) return "Code 3 (Metallic)";
+    if (um < 200.0) return "Code 4 (Discont. True)";
+    return "Code 5 (Thick Mousse)";
   }
 
   _formatArrivalUtc(leadHours) {
@@ -175,9 +189,17 @@ export class WeatherProbe {
       ) {
         rnBlankText = `${varName}: Below threshold / offshore`;
       }
+    } else if (scalarRes.inBounds && scalarVal === null && this.activeVarConfig && this.activeVarConfig.category === "oil_stakeholder") {
+      if (varId === "oil_toa_hours" || varId === "oil_duration_hours") {
+        rnBlankText = `${varName}: Slick does not arrive`;
+      } else if (varId === "oil_beached_peak_gm2") {
+        rnBlankText = `${varName}: No shoreline stranding`;
+      }
     }
 
-    if (scalarVal === null && windVec === null && !isMicroMask && !rnBlankText) {
+    const oilParcel = this.oilParticlesLayer ? this.oilParticlesLayer.sampleNearest(lon, lat) : null;
+
+    if (scalarVal === null && windVec === null && !isMicroMask && !rnBlankText && !oilParcel) {
       this.hide();
       return;
     }
@@ -192,7 +214,7 @@ export class WeatherProbe {
     if (scalarVal !== null && this.activeVarConfig) {
       const units = this.activeVarConfig.units || "";
       const name = this.activeVarConfig.short_name || this.activeVarConfig.name;
-      if (varId === "rn_i131_toa" || varId === "rn_cs137_toa") {
+      if (varId === "rn_i131_toa" || varId === "rn_cs137_toa" || varId === "oil_toa_hours") {
         const utcTxt = this._formatArrivalUtc(scalarVal);
         this.scalarEl.textContent = `${name}: T+${scalarVal.toFixed(1)} h${utcTxt ? ` (${utcTxt})` : ""}`;
       } else {
@@ -217,6 +239,8 @@ export class WeatherProbe {
         }
         if (varId === "rn_iaea_screening") {
           this.scalarEl.textContent = `${name}: ${formatted} · ${this._iaeaBandLabel(scalarVal)}`;
+        } else if (varId === "oil_thickness_um") {
+          this.scalarEl.textContent = `${name}: ${formatted} ${units} · ${this._bonnLabel(scalarVal)}`;
         } else if (typeof this.activeVarConfig.iaea_limit === "number" && this.activeVarConfig.iaea_limit > 0) {
           const lim = this.activeVarConfig.iaea_limit;
           const pct = (scalarVal / lim) * 100.0;
@@ -237,6 +261,22 @@ export class WeatherProbe {
       this.scalarEl.style.display = "block";
     } else {
       this.scalarEl.style.display = "none";
+    }
+
+    if (oilParcel) {
+      const stateLabel =
+        oilParcel.state === 2
+          ? "Stranded (Beach)"
+          : oilParcel.state === 1
+          ? `Submerged (${Number(oilParcel.depth_m || 0).toFixed(1)} m)`
+          : "Floating Slick";
+      const parcelTxt = `🟠 Parcel: ${stateLabel} · ${Number(oilParcel.mass_kg || 0).toFixed(0)} kg`;
+      if (this.scalarEl.style.display === "block") {
+        this.scalarEl.textContent = `${this.scalarEl.textContent} · ${parcelTxt}`;
+      } else {
+        this.scalarEl.textContent = parcelTxt;
+        this.scalarEl.style.display = "block";
+      }
     }
 
     if (windVec) {

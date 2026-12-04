@@ -7,6 +7,7 @@
 import { MapEngine } from "./map-engine.js";
 import { ScalarLayer } from "./scalar-layer.js";
 import { WindParticles } from "./wind-particles.js";
+import { OilParticlesLayer } from "./oil-particles-layer.js";
 import { BuildingsLayer } from "./buildings-layer.js";
 import { WeatherProbe } from "./probe.js";
 import { TimelineController } from "./timeline.js";
@@ -33,6 +34,7 @@ class DustyApp {
     this._preloadedNextTourKey = null;
     this._preferredAtmoVarId = null;
     this._preferredRnVarId = "rn_i131_sfc";
+    this._preferredOilVarId = "oil_thickness_um";
     this._autoTilted = false;
     this._lastBoundsSig = null;
     this._timestepTicket = 0;
@@ -51,10 +53,12 @@ class DustyApp {
     this.scalarLayer = null;
     this.buildingsLayer = null;
     this.windParticles = null;
+    this.oilParticlesLayer = null;
     this.probe = null;
     this.timeline = null;
 
     this.showWindOverlay = true;
+    this.showOilParticles = true;
     this.showBuildings3D = true;
     this.showCanopy3D = true;
     this.showMapLabels = true;
@@ -75,6 +79,7 @@ class DustyApp {
       domainPreviewOverlay: document.getElementById("domain-preview-overlay"),
       layerDock: document.getElementById("layer-dock-list"),
       windToggleBtn: document.getElementById("btn-toggle-wind"),
+      oilParticlesToggleBtn: document.getElementById("btn-toggle-oil-particles"),
       buildingsToggleBtn: document.getElementById("btn-toggle-buildings"),
       canopyToggleBtn: document.getElementById("btn-toggle-canopy"),
       legendDock: document.getElementById("legend-dock"),
@@ -112,6 +117,7 @@ class DustyApp {
       settingsClose: document.getElementById("settings-close"),
       settingTourBtn: document.getElementById("btn-setting-tour"),
       settingRnTourBtn: document.getElementById("btn-setting-rn-tour"),
+      settingOilTourBtn: document.getElementById("btn-setting-oil-tour"),
       particleCountSlider: document.getElementById("setting-particle-count"),
       particleCountVal: document.getElementById("setting-particle-count-val"),
       particleSpeedSlider: document.getElementById("setting-particle-speed"),
@@ -152,6 +158,7 @@ class DustyApp {
     this.scalarLayer.attachToMap();
     this.buildingsLayer = new BuildingsLayer(this.mapEngine);
     this.windParticles = new WindParticles(this.mapEngine.particleCanvas, this.mapEngine);
+    this.oilParticlesLayer = new OilParticlesLayer(this.mapEngine.oilParticleCanvas, this.mapEngine);
     this.probe = new WeatherProbe(
       this.dom.weatherProbe,
       this.mapEngine,
@@ -159,11 +166,15 @@ class DustyApp {
       this.windParticles
     );
     this.probe.setBuildingsLayer(this.buildingsLayer);
+    this.probe.setOilParticlesLayer(this.oilParticlesLayer);
 
     this.mapEngine.onMove(() => {
       this.scalarLayer.render();
       if (this.windParticles && this.showWindOverlay) {
         this.windParticles.clear();
+      }
+      if (this.oilParticlesLayer && this.showOilParticles) {
+        this.oilParticlesLayer.render();
       }
       if (this._previewState) {
         this._updatePreviewOverlay();
@@ -267,6 +278,7 @@ class DustyApp {
           if (entry.scalar) entry.scalar = this._versionAssetUrl(entry.scalar, vTag);
           if (entry.u) entry.u = this._versionAssetUrl(entry.u, vTag);
           if (entry.v) entry.v = this._versionAssetUrl(entry.v, vTag);
+          if (entry.bin) entry.bin = this._versionAssetUrl(entry.bin, vTag);
         });
       });
       if (m.buildings_3d && m.buildings_3d.url) {
@@ -617,6 +629,7 @@ class DustyApp {
     this.activeCycle = cycle;
     this.activeModel = null;
     this._closeRnSitesPopover();
+    this._closeOilSitesPopover();
     if (this.probe) {
       this.probe.setCycleInitTime(cycle.init_time);
     }
@@ -626,6 +639,9 @@ class DustyApp {
 
     if (this.dom.settingRnTourBtn) {
       this.dom.settingRnTourBtn.hidden = this._getTourPlaylist("radionuclide").length === 0;
+    }
+    if (this.dom.settingOilTourBtn) {
+      this.dom.settingOilTourBtn.hidden = this._getTourPlaylist("oil_spill").length === 0;
     }
 
     const explicitModel = preferredModelId ? cycle.models.find((m) => m.id === preferredModelId) : null;
@@ -641,7 +657,7 @@ class DustyApp {
 
     if (requestedScope) {
       let playlist = this._getTourPlaylist(requestedScope);
-      if (playlist.length === 0 && requestedScope === "radionuclide") {
+      if (playlist.length === 0 && (requestedScope === "radionuclide" || requestedScope === "oil_spill")) {
         requestedScope = "standard";
         playlist = this._getTourPlaylist("standard");
       }
@@ -663,9 +679,12 @@ class DustyApp {
     const groups = this._groupModelsByFamily(this.activeCycle.models);
     const ordered = [];
     for (const grp of groups) {
-      const isRn = grp.meta.key === "radionuclide";
+      const k = grp.meta.key;
+      const isRn = k === "radionuclide";
+      const isOil = k === "oil_spill";
       if (scope === "radionuclide" && !isRn) continue;
-      if (scope !== "radionuclide" && isRn) continue;
+      if (scope === "oil_spill" && !isOil) continue;
+      if (scope === "standard" && (isRn || isOil)) continue;
       ordered.push(...grp.models);
     }
     const playable = ordered.filter((m) => Array.isArray(m.timesteps) && m.timesteps.length >= 2);
@@ -781,7 +800,7 @@ class DustyApp {
     const fam = this._getModelFamilyMeta(model);
     banner.style.setProperty("--stage-color", fam.color);
     if (this.dom.tourBannerStep) {
-      const icon = scope === "radionuclide" ? "☢️" : "🎬";
+      const icon = scope === "radionuclide" ? "☢️" : scope === "oil_spill" ? "🛢️" : "🎬";
       this.dom.tourBannerStep.textContent = `${icon} ${indexOneBased}/${totalCount}`;
     }
     if (this.dom.tourBannerTitle) {
@@ -834,6 +853,8 @@ class DustyApp {
     let fam = rawFam;
     if (!fam || fam === "generic") {
       if (idName.includes("rn_") || idName.includes("radionuclide")) fam = "radionuclide";
+      else if (idName.includes("oil_") || idName.includes("oil spill")) fam = "oil_spill";
+      else if (idName.includes("roms_")) fam = "roms";
       else if (idName.includes("wrf")) fam = "wrf";
       else if (idName.includes("icon")) fam = "icon";
       else if (idName.includes("palm")) fam = "palm";
@@ -846,6 +867,13 @@ class DustyApp {
         color: "#38bdf8",
         glow: "rgba(56, 189, 248, 0.38)",
         fill: "rgba(56, 189, 248, 0.09)",
+      },
+      roms: {
+        key: "roms",
+        label: "ROMS Ocean",
+        color: "#06b6d4",
+        glow: "rgba(6, 182, 212, 0.38)",
+        fill: "rgba(6, 182, 212, 0.09)",
       },
       icon: {
         key: "icon",
@@ -874,6 +902,13 @@ class DustyApp {
         color: "#f43f5e",
         glow: "rgba(244, 63, 94, 0.42)",
         fill: "rgba(244, 63, 94, 0.11)",
+      },
+      oil_spill: {
+        key: "oil_spill",
+        label: "🛢️ Oil Spill",
+        color: "#d97706",
+        glow: "rgba(217, 119, 6, 0.42)",
+        fill: "rgba(217, 119, 6, 0.11)",
       },
     };
     return (
@@ -922,9 +957,10 @@ class DustyApp {
     });
 
     groups.sort((a, b) => {
-      const aRn = a.meta.key === "radionuclide" ? 1 : 0;
-      const bRn = b.meta.key === "radionuclide" ? 1 : 0;
-      if (aRn !== bRn) return aRn - bRn;
+      const rank = (k) => (k === "oil_spill" ? 2 : k === "radionuclide" ? 1 : 0);
+      const ra = rank(a.meta.key);
+      const rb = rank(b.meta.key);
+      if (ra !== rb) return ra - rb;
       return (
         (Number(b.models[0] && b.models[0].resolution_m) || 0) -
         (Number(a.models[0] && a.models[0].resolution_m) || 0)
@@ -944,6 +980,7 @@ class DustyApp {
     const res = this._getCompactRes({ resolution_m: model && model.resolution_m, badge: fullRes });
 
     if (fam.key === "wrf") return { name: "WRF", res };
+    if (fam.key === "roms") return { name: "ROMS", res };
     if (fam.key === "icon") return { name: "ICON", res };
     if (fam.key === "palm") return { name: "PALM", res };
     if (fam.key === "cams") return { name: "CAMS", res };
@@ -953,6 +990,13 @@ class DustyApp {
         ? rawName.split("—")[1].replace(/\(.*?\)/g, "").trim()
         : rawName.replace(/radionuclide/gi, "").replace(/\(.*?\)/g, "").trim();
       return { name: site || "RN", res };
+    }
+    if (fam.key === "oil_spill") {
+      const rawName = String((model && model.name) || (model && model.id) || "");
+      const site = rawName.includes("—")
+        ? rawName.split("—")[1].replace(/\(.*?\)/g, "").trim()
+        : rawName.replace(/oil spill/gi, "").replace(/\(.*?\)/g, "").trim();
+      return { name: site || "Oil", res };
     }
     const shortName = String((model && model.short_name) || (model && model.name) || "Model")
       .replace(/\(.*?\)/g, "")
@@ -981,15 +1025,26 @@ class DustyApp {
     const groups = this._modelGroups || [];
     const stdModels = [];
     const rnGroups = [];
+    const oilGroups = [];
     groups.forEach((g) => {
       if (g.meta.key === "radionuclide") {
         rnGroups.push(g);
+      } else if (g.meta.key === "oil_spill") {
+        oilGroups.push(g);
       } else {
         stdModels.push(...g.models);
       }
     });
     const rnModels = rnGroups.flatMap((g) => g.models);
-    return { stdModels, rnModels, rnGroup: rnGroups[0] || null, allModels: [...stdModels, ...rnModels] };
+    const oilModels = oilGroups.flatMap((g) => g.models);
+    return {
+      stdModels,
+      rnModels,
+      rnGroup: rnGroups[0] || null,
+      oilModels,
+      oilGroup: oilGroups[0] || null,
+      allModels: [...stdModels, ...rnModels, ...oilModels],
+    };
   }
 
   openModelCatalog() {
@@ -1089,6 +1144,33 @@ class DustyApp {
     return rnTourBtn;
   }
 
+  _createOilDemoButton(group, { closeCatalog = false } = {}) {
+    const oilTourBtn = document.createElement("button");
+    oilTourBtn.type = "button";
+    oilTourBtn.className = "windy-model-pill model-oil-tour-btn";
+    oilTourBtn.dataset.family = "oil_spill";
+    oilTourBtn.textContent = "🛢️ Demo";
+    oilTourBtn.title = "Cycle 3D oil spill preparedness scenarios";
+    const showOilTourPreview = () => {
+      this._showDomainPreview({
+        mode: "oil-tour",
+        familyMeta: group.meta,
+        models: this._getTourPlaylist("oil_spill"),
+      });
+    };
+    oilTourBtn.addEventListener("mouseenter", showOilTourPreview);
+    oilTourBtn.addEventListener("focus", showOilTourPreview);
+    oilTourBtn.addEventListener("click", () => {
+      if (closeCatalog) this.closeModelCatalog();
+      if (this.tourScope === "oil_spill") {
+        this.disableTourMode("oil-demo-btn");
+      } else {
+        this.enableTourMode("oil_spill", { restartFromFirst: false });
+      }
+    });
+    return oilTourBtn;
+  }
+
   _renderCompactModelBar() {
     if (!this.dom.modelPillsList) return;
     this.dom.modelPillsList.innerHTML = "";
@@ -1140,7 +1222,7 @@ class DustyApp {
     const pop = this.dom.modelCatalogPopover;
     if (!pop) return;
     pop.innerHTML = "";
-    const { stdModels, rnModels, rnGroup } = this._getOrderedModelsSplit();
+    const { stdModels, rnModels, rnGroup, oilModels, oilGroup } = this._getOrderedModelsSplit();
 
     if (stdModels.length > 0) {
       const grid = document.createElement("div");
@@ -1166,6 +1248,23 @@ class DustyApp {
         rnGrid.appendChild(this._createModelChipButton(rnGroup, m, { closeCatalog: true }));
       });
       pop.appendChild(rnGrid);
+    }
+
+    if (oilModels.length > 0) {
+      if (stdModels.length > 0 || rnModels.length > 0) {
+        const divOil = document.createElement("div");
+        divOil.className = "windy-catalog-divider";
+        pop.appendChild(divOil);
+      }
+      const oilGrid = document.createElement("div");
+      oilGrid.className = "windy-catalog-grid";
+      if (oilGroup) {
+        oilGrid.appendChild(this._createOilDemoButton(oilGroup, { closeCatalog: true }));
+      }
+      oilModels.forEach((m) => {
+        oilGrid.appendChild(this._createModelChipButton(oilGroup, m, { closeCatalog: true }));
+      });
+      pop.appendChild(oilGrid);
     }
 
     pop.addEventListener("mouseleave", () => {
@@ -1197,6 +1296,9 @@ class DustyApp {
     if (this.dom.settingRnTourBtn) {
       this._updateToggleButtonUI(this.dom.settingRnTourBtn, this.tourScope === "radionuclide");
     }
+    if (this.dom.settingOilTourBtn) {
+      this._updateToggleButtonUI(this.dom.settingOilTourBtn, this.tourScope === "oil_spill");
+    }
     if (!this.dom.modelPillsList || !this.activeCycle) return;
 
     const currentTs = this.timeline ? this.timeline.getCurrentTimestep() : null;
@@ -1220,6 +1322,9 @@ class DustyApp {
     containers.forEach((root) => {
       root.querySelectorAll(".model-rn-tour-btn").forEach((btn) => {
         btn.classList.toggle("active", this.tourScope === "radionuclide");
+      });
+      root.querySelectorAll(".model-oil-tour-btn").forEach((btn) => {
+        btn.classList.toggle("active", this.tourScope === "oil_spill");
       });
 
       root.querySelectorAll(".model-res-btn").forEach((btn) => {
@@ -1247,13 +1352,24 @@ class DustyApp {
     return cat === "radionuclide" || cat === "rn_stakeholder";
   }
 
-  _resolvePreferredVariable(vars, preferredVarId, isRnModel) {
+  _isOilCategory(cat) {
+    return cat === "oil_spill" || cat === "oil_stakeholder";
+  }
+
+  _resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel = false) {
     if (!Array.isArray(vars) || vars.length === 0) return null;
-    const desired = preferredVarId || (isRnModel ? this._preferredRnVarId : this._preferredAtmoVarId);
+    const desired =
+      preferredVarId ||
+      (isRnModel ? this._preferredRnVarId : isOilModel ? this._preferredOilVarId : this._preferredAtmoVarId);
     if (desired) {
-      const direct = vars.find((v) => v.id === desired && (!isRnModel || this._isRnCategory(v.category)));
+      const direct = vars.find(
+        (v) =>
+          v.id === desired &&
+          (!isRnModel || this._isRnCategory(v.category)) &&
+          (!isOilModel || this._isOilCategory(v.category))
+      );
       if (direct) return direct;
-      if (!isRnModel) {
+      if (!isRnModel && !isOilModel) {
         const synonymGroups = [
           ["sconc_dust", "pm25", "pm10", "dust_load", "dod550"],
           ["no2", "nox"],
@@ -1268,12 +1384,18 @@ class DustyApp {
         }
       }
     }
-    if (this.activeVariable && (!isRnModel || this._isRnCategory(this.activeVariable.category))) {
+    if (
+      this.activeVariable &&
+      (!isRnModel || this._isRnCategory(this.activeVariable.category)) &&
+      (!isOilModel || this._isOilCategory(this.activeVariable.category))
+    ) {
       const currSame = vars.find((v) => v.id === this.activeVariable.id);
       if (currSame) return currSame;
     }
     const fallbacks = isRnModel
       ? ["rn_i131_sfc", "rn_i131_toa", "rn_iaea_screening", "rn_cs137_sfc"]
+      : isOilModel
+      ? ["oil_thickness_um", "oil_toa_hours", "oil_submerged_ppb", "oil_stranded_gm2"]
       : ["wind10m", "pm25", "no2", "sconc_dust"];
     for (const fid of fallbacks) {
       const hit = vars.find((v) => v.id === fid);
@@ -1309,10 +1431,19 @@ class DustyApp {
     this.activeModel = model;
     if (!wasSameModel) {
       this._closeRnSitesPopover();
+      this._closeOilSitesPopover();
     }
     this.scalarLayer.setDomainOutline(modelIndex > 0);
     this.probe.setModelMeta(model);
 
+    const famKey = String(model.model_family || "").toLowerCase();
+    const isOilModel = famKey === "oil_spill";
+    if (this.dom.oilParticlesToggleBtn) {
+      this.dom.oilParticlesToggleBtn.hidden = !isOilModel;
+    }
+    if (!isOilModel && this.oilParticlesLayer) {
+      this.oilParticlesLayer.clearData();
+    }
     if (this.dom.canopyToggleBtn) {
       this.dom.canopyToggleBtn.hidden = !(model.canopy_3d && model.canopy_3d.url);
     }
@@ -1346,8 +1477,8 @@ class DustyApp {
     const vars = model.variables || [];
     this._populateVariables(vars);
 
-    const isRnModel = String(model.model_family || "").toLowerCase() === "radionuclide";
-    const activeVarObj = this._resolvePreferredVariable(vars, preferredVarId, isRnModel);
+    const isRnModel = famKey === "radionuclide";
+    const activeVarObj = this._resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel);
     if (activeVarObj) {
       this.activeVariable = activeVarObj;
       this.probe.setVarConfig(activeVarObj);
@@ -1508,22 +1639,25 @@ class DustyApp {
 
   _getAutoCandidateModels() {
     if (!this.activeCycle || !Array.isArray(this.activeCycle.models)) return [];
-    const nonRn = this.activeCycle.models.filter(
-      (m) => this._getModelFamilyMeta(m).key !== "radionuclide"
-    );
-    if (nonRn.length <= 1) return nonRn;
+    const stdModels = this.activeCycle.models.filter((m) => {
+      const k = this._getModelFamilyMeta(m).key;
+      return k !== "radionuclide" && k !== "oil_spill";
+    });
+    if (stdModels.length <= 1) return stdModels;
 
     const activeFam = this.activeModel ? this._getModelFamilyMeta(this.activeModel).key : "wrf";
     let chain;
     if (activeFam === "icon") {
-      chain = nonRn.filter((m) => this._getModelFamilyMeta(m).key === "icon");
+      chain = stdModels.filter((m) => this._getModelFamilyMeta(m).key === "icon");
+    } else if (activeFam === "roms") {
+      chain = stdModels.filter((m) => this._getModelFamilyMeta(m).key === "roms");
     } else {
-      chain = nonRn.filter((m) => {
+      chain = stdModels.filter((m) => {
         const k = this._getModelFamilyMeta(m).key;
         return k === "wrf" || k === "palm" || k === "generic";
       });
     }
-    return chain.length > 0 ? chain : nonRn;
+    return chain.length > 0 ? chain : stdModels;
   }
 
   _evaluateAutoModel() {
@@ -1531,7 +1665,8 @@ class DustyApp {
     if (!this.autoModelMode || !this.activeCycle || !this.activeCycle.models || !this.mapEngine.map) {
       return;
     }
-    if (this.activeModel && this._getModelFamilyMeta(this.activeModel).key === "radionuclide") {
+    const activeFamKey = this.activeModel ? this._getModelFamilyMeta(this.activeModel).key : "";
+    if (activeFamKey === "radionuclide" || activeFamKey === "oil_spill") {
       return;
     }
     const models = this._getAutoCandidateModels();
@@ -1608,9 +1743,25 @@ class DustyApp {
       rn_cs137_col: "☢️",
       rn_cs137_dep: "⚠️",
       rn_cs137_coarse_pct: "🌪️",
+      // 3D Oil Spill & ROMS Ocean diagnostics
+      oil_toa_hours: "⏱️",
+      oil_duration_hours: "⏳",
+      oil_submerged_ppb: "💧",
+      oil_beached_peak_gm2: "🏖️",
+      oil_thickness_um: "🛢️",
+      oil_sfc_mass_gm2: "🛢️",
+      oil_stranded_gm2: "🏖️",
+      oil_viscosity_pas: "🧪",
+      ocean_sst: "🌡️",
+      ocean_sss: "🧂",
+      ocean_ssh: "🌊",
+      ocean_current: "🌀",
     };
 
     const categoryMeta = [
+      { key: "oil_stakeholder", label: "🚨 Oil Intake & Arrival", match: (c) => c === "oil_stakeholder" },
+      { key: "oil_spill", label: "🛢️ Oil Slick & Fate", match: (c) => c === "oil_spill" },
+      { key: "ocean", label: "🌊 Ocean (ROMS)", match: (c) => c === "ocean" },
       { key: "rn_stakeholder", label: "🚨 Emergency & Stakeholder", match: (c) => c === "rn_stakeholder" },
       { key: "radionuclide", label: "☢️ Radionuclide Physics", match: (c) => c === "radionuclide" },
       { key: "particulates", label: "Particulates & Dust", match: (c) => c === "aerosol" || c === "dust" },
@@ -1751,11 +1902,13 @@ class DustyApp {
     const v = this.activeModel.variables.find((item) => item.id === varId);
     if (!v) return;
 
-    const isRnModel =
-      String((this.activeModel && this.activeModel.model_family) || "").toLowerCase() === "radionuclide" ||
-      this._isRnCategory(v.category);
+    const famLow = String((this.activeModel && this.activeModel.model_family) || "").toLowerCase();
+    const isRnModel = famLow === "radionuclide" || this._isRnCategory(v.category);
+    const isOilModel = famLow === "oil_spill" || this._isOilCategory(v.category);
     if (isRnModel) {
       this._preferredRnVarId = v.id;
+    } else if (isOilModel) {
+      this._preferredOilVarId = v.id;
     } else {
       this._preferredAtmoVarId = v.id;
     }
@@ -1788,6 +1941,170 @@ class DustyApp {
     if (pop) pop.hidden = true;
     const btn = document.getElementById("btn-rn-sites");
     if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  _closeOilSitesPopover() {
+    const pop = document.getElementById("oil-sites-popover");
+    if (pop) pop.hidden = true;
+    const btn = document.getElementById("btn-oil-sites");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  _getOilWeatheringAtFrame(meta, frameIdx = null) {
+    const wt = meta && meta.weathering_timeseries;
+    if (!wt || !Array.isArray(wt.evaporated_pct) || wt.evaporated_pct.length === 0) {
+      return null;
+    }
+    const maxIdx = wt.evaporated_pct.length - 1;
+    const idx =
+      typeof frameIdx === "number" && frameIdx >= 0
+        ? Math.min(maxIdx, frameIdx)
+        : this.timeline && typeof this.timeline.currentIndex === "number"
+        ? Math.min(maxIdx, Math.max(0, this.timeline.currentIndex))
+        : maxIdx;
+    return {
+      evap: Number(wt.evaporated_pct[idx] ?? 0),
+      float: Number(wt.floating_pct[idx] ?? 0),
+      subm: Number(wt.submerged_pct[idx] ?? 0),
+      strand: Number(wt.stranded_pct[idx] ?? 0),
+      emul: Number((wt.emulsion_water_pct && wt.emulsion_water_pct[idx]) ?? 0),
+      visc: Number((wt.mean_viscosity_pas && wt.mean_viscosity_pas[idx]) ?? 0),
+    };
+  }
+
+  _renderOilSitesPopover(meta) {
+    if (!this.dom.legendDock || !meta || !Array.isArray(meta.qatar_receptors)) {
+      return null;
+    }
+    let pop = document.getElementById("oil-sites-popover");
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.id = "oil-sites-popover";
+      pop.className = "rn-sites-popover";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "Qatar Desalination Intakes & Oil Fate");
+      pop.hidden = true;
+      this.dom.legendDock.appendChild(pop);
+    }
+
+    const w = this._getOilWeatheringAtFrame(meta);
+    const pillsHtml = w
+      ? `<div class="oil-budget-pills">
+          <span class="oil-budget-pill">Evap <b>${w.evap.toFixed(1)}%</b></span>
+          <span class="oil-budget-pill">Float <b>${w.float.toFixed(1)}%</b></span>
+          <span class="oil-budget-pill">Subm 2–12m <b>${w.subm.toFixed(1)}%</b></span>
+          <span class="oil-budget-pill">Beached <b>${w.strand.toFixed(1)}%</b></span>
+          <span class="oil-budget-pill">Mousse H₂O <b>${w.emul.toFixed(0)}%</b></span>
+          <span class="oil-budget-pill">Visc <b>${this._formatCompactMetric(w.visc)}</b> Pa·s</span>
+        </div>`
+      : "";
+
+    const rowsHtml = meta.qatar_receptors
+      .map((s) => {
+        const toaTxt = s.toa_h != null ? `T+${s.toa_h}h` : "None";
+        const thTxt = s.peak_thickness_um > 0 ? this._formatCompactMetric(s.peak_thickness_um) : "0";
+        const sbTxt = s.peak_submerged_ppb > 0 ? this._formatCompactMetric(s.peak_submerged_ppb) : "0";
+        const stTxt = s.peak_stranded_gm2 > 0 ? this._formatCompactMetric(s.peak_stranded_gm2) : "0";
+        const risk = String(s.risk_band || "none").toLowerCase();
+        const badgeCls =
+          risk === "critical"
+            ? "rn-band-act"
+            : risk === "boom_skim"
+            ? "rn-band-prepare"
+            : risk === "intake_watch"
+            ? "rn-band-monitor"
+            : risk === "sheen"
+            ? "rn-band-detectable"
+            : "rn-band-none";
+        const riskLabel =
+          risk === "critical"
+            ? "CRITICAL"
+            : risk === "boom_skim"
+            ? "Boom/Skim"
+            : risk === "intake_watch"
+            ? "Intake Watch"
+            : risk === "sheen"
+            ? "Sheen"
+            : "Clear";
+        return `<tr class="rn-site-row" data-lat="${s.lat}" data-lon="${s.lon}" title="Center map on ${this._escapeHtml(s.site)}">
+          <td class="rn-site-name">${this._escapeHtml(s.site)}</td>
+          <td class="rn-num">${toaTxt}</td>
+          <td class="rn-num">${thTxt}</td>
+          <td class="rn-num">${sbTxt}</td>
+          <td class="rn-num">${stTxt}</td>
+          <td><span class="rn-band-badge ${badgeCls}">${riskLabel}</span></td>
+        </tr>`;
+      })
+      .join("");
+
+    const modeTxt = meta.backtrack ? "Backward SAR Backtrack" : `${meta.volume_m3 || "?"} m³ / ${meta.duration_hours || "?"} h`;
+    pop.innerHTML = `
+      <div class="rn-sites-head">
+        <div>
+          <div class="rn-sites-title">🛢️ Qatar Desalination &amp; Coast · ${this._escapeHtml(meta.scenario_name || meta.scenario_id)}</div>
+          <div class="rn-sites-sub">${this._escapeHtml(meta.oil_type || "")} · ${this._escapeHtml(modeTxt)}</div>
+        </div>
+        <button type="button" id="btn-oil-sites-close" class="rn-sites-close" aria-label="Close">&times;</button>
+      </div>
+      ${pillsHtml}
+      <div class="rn-sites-table-wrap">
+        <table class="rn-sites-table">
+          <thead>
+            <tr>
+              <th>Receptor / Intake</th>
+              <th>TOA</th>
+              <th>Peak µm</th>
+              <th>2–12m ppb</th>
+              <th>Beach g/m²</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+
+    const closeBtn = pop.querySelector("#btn-oil-sites-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._closeOilSitesPopover();
+      });
+    }
+    pop.querySelectorAll(".rn-site-row").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const la = Number(tr.dataset.lat);
+        const lo = Number(tr.dataset.lon);
+        if (this.mapEngine && this.mapEngine.map && Number.isFinite(la) && Number.isFinite(lo)) {
+          this.disableTourMode("oil-site-focus");
+          this._runProgrammaticCamera(() => {
+            this.mapEngine.map.easeTo({
+              center: [lo, la],
+              zoom: Math.max(this.mapEngine.map.getZoom(), 9.2),
+              duration: 700,
+            });
+          }, 900);
+        }
+      });
+    });
+    return pop;
+  }
+
+  _syncOilWeatheringSummary(frameIdx = null) {
+    const oilEl = document.getElementById("legend-oil-summary");
+    const meta = this.activeModel && this.activeModel.oil_meta;
+    if (!oilEl || !meta) return;
+    const textEl = oilEl.querySelector(".legend-rn-text");
+    const w = this._getOilWeatheringAtFrame(meta, frameIdx);
+    const arr = meta.first_qatar_arrival;
+    const arrStr = arr ? `Qatar ${arr.site.split(" ")[0]} T+${arr.arrival_h}h` : "Offshore";
+    if (textEl && w) {
+      textEl.textContent = `${arrStr} · Evap ${w.evap.toFixed(0)}% · Float ${w.float.toFixed(0)}% · Subm ${w.subm.toFixed(0)}%`;
+    }
+    const pop = document.getElementById("oil-sites-popover");
+    if (pop && !pop.hidden) {
+      this._renderOilSitesPopover(meta);
+    }
   }
 
   _renderRnSitesPopover(meta) {
@@ -1975,6 +2292,52 @@ class DustyApp {
         if (rnEl) rnEl.style.display = "none";
         this._closeRnSitesPopover();
       }
+
+      let oilEl = document.getElementById("legend-oil-summary");
+      const oilMeta = this.activeModel && this.activeModel.oil_meta;
+      if (oilMeta) {
+        if (!oilEl) {
+          oilEl = document.createElement("div");
+          oilEl.id = "legend-oil-summary";
+          oilEl.className = "legend-rn-summary";
+          this.dom.legendDock.appendChild(oilEl);
+        }
+        const nSites = Array.isArray(oilMeta.qatar_receptors) ? oilMeta.qatar_receptors.length : 0;
+        const arr = oilMeta.first_qatar_arrival;
+        const arrStr = arr ? `Qatar ${arr.site.split(" ")[0]} T+${arr.arrival_h}h` : "Offshore";
+        const w = this._getOilWeatheringAtFrame(oilMeta);
+        const budTxt = w
+          ? `${arrStr} · Evap ${w.evap.toFixed(0)}% · Float ${w.float.toFixed(0)}% · Subm ${w.subm.toFixed(0)}%`
+          : `${oilMeta.scenario_name || oilMeta.scenario_id}`;
+        oilEl.innerHTML = `
+          <span class="legend-rn-text">${this._escapeHtml(budTxt)}</span>
+          ${
+            nSites > 0
+              ? `<button type="button" id="btn-oil-sites" class="oil-sites-btn" aria-expanded="false">Qatar Intakes (${nSites}) ▾</button>`
+              : ""
+          }
+        `;
+        if (nSites > 0) {
+          this._renderOilSitesPopover(oilMeta);
+          const oilBtn = oilEl.querySelector("#btn-oil-sites");
+          if (oilBtn) {
+            oilBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const pop = document.getElementById("oil-sites-popover");
+              if (!pop) return;
+              const willOpen = pop.hidden;
+              pop.hidden = !willOpen;
+              oilBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+            });
+          }
+        } else {
+          this._closeOilSitesPopover();
+        }
+        oilEl.style.display = "flex";
+      } else {
+        if (oilEl) oilEl.style.display = "none";
+        this._closeOilSitesPopover();
+      }
     }
   }
 
@@ -2032,6 +2395,25 @@ class DustyApp {
       }
 
       if (ticket !== this._timestepTicket) return;
+
+      if (this.oilParticlesLayer) {
+        const famKey = String(this.activeModel.model_family || "").toLowerCase();
+        const opEntry = famKey === "oil_spill" ? timestep.files && timestep.files["oil_particles"] : null;
+        if (opEntry && opEntry.bin) {
+          try {
+            await this.oilParticlesLayer.setFrame(opEntry, this.activeModel.oil_meta);
+            if (ticket !== this._timestepTicket) return;
+          } catch (err) {
+            if (ticket !== this._timestepTicket) return;
+            console.warn("[Dusty Earth] Failed to load oil particle frame:", err);
+          }
+        } else {
+          this.oilParticlesLayer.clearData();
+        }
+      }
+      if (this.activeModel && this.activeModel.oil_meta) {
+        this._syncOilWeatheringSummary(this.timeline ? this.timeline.currentIndex : null);
+      }
 
       const isHighFreqPlay = Boolean(
         this.timeline &&
@@ -2102,6 +2484,10 @@ class DustyApp {
       const vf = ts.files[this.activeVariable.id];
       if (vf && vf.scalar) {
         this.scalarLayer.loadBuffer(vf.scalar, vf).catch(() => {});
+      }
+      const opf = ts.files["oil_particles"];
+      if (opf && opf.bin && this.oilParticlesLayer) {
+        this.oilParticlesLayer.loadBuffer(opf.bin).catch(() => {});
       }
       if (k <= 3 && this.showWindOverlay) {
         const wf = ts.files["wind10m"];
@@ -2212,6 +2598,16 @@ class DustyApp {
       ) {
         this._closeRnSitesPopover();
       }
+      const oilPop = document.getElementById("oil-sites-popover");
+      const oilBtn = document.getElementById("btn-oil-sites");
+      if (
+        oilPop &&
+        !oilPop.hidden &&
+        !oilPop.contains(e.target) &&
+        (!oilBtn || !oilBtn.contains(e.target))
+      ) {
+        this._closeOilSitesPopover();
+      }
     });
 
     let resizeTimer = null;
@@ -2238,6 +2634,16 @@ class DustyApp {
         }
       }
     });
+
+    if (this.dom.oilParticlesToggleBtn) {
+      this.dom.oilParticlesToggleBtn.addEventListener("click", () => {
+        this.showOilParticles = !this.showOilParticles;
+        this._updateToggleButtonUI(this.dom.oilParticlesToggleBtn, this.showOilParticles);
+        if (this.oilParticlesLayer) {
+          this.oilParticlesLayer.setVisible(this.showOilParticles);
+        }
+      });
+    }
 
     if (this.dom.buildingsToggleBtn) {
       this.dom.buildingsToggleBtn.addEventListener("click", () => {
@@ -2292,6 +2698,16 @@ class DustyApp {
           this.disableTourMode("settings-rn-tour");
         } else {
           this.enableTourMode("radionuclide", { restartFromFirst: false });
+        }
+      });
+    }
+
+    if (this.dom.settingOilTourBtn) {
+      this.dom.settingOilTourBtn.addEventListener("click", () => {
+        if (this.tourScope === "oil_spill") {
+          this.disableTourMode("settings-oil-tour");
+        } else {
+          this.enableTourMode("oil_spill", { restartFromFirst: false });
         }
       });
     }
@@ -2395,6 +2811,12 @@ class DustyApp {
           this._closeRnSitesPopover();
           return;
         }
+        const oilPop = document.getElementById("oil-sites-popover");
+        if (oilPop && !oilPop.hidden) {
+          e.preventDefault();
+          this._closeOilSitesPopover();
+          return;
+        }
         if (this.isModelCatalogOpen) {
           e.preventDefault();
           this.closeModelCatalog();
@@ -2462,6 +2884,13 @@ class DustyApp {
         case "W":
           e.preventDefault();
           this.dom.windToggleBtn.click();
+          break;
+        case "o":
+        case "O":
+          if (this.dom.oilParticlesToggleBtn && !this.dom.oilParticlesToggleBtn.hidden) {
+            e.preventDefault();
+            this.dom.oilParticlesToggleBtn.click();
+          }
           break;
         case "b":
         case "B":

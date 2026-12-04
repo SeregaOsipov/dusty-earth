@@ -82,6 +82,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Optional root directory of ROMS regional ocean forecasts (auto-discovers matching cycle_id runs).",
     )
     parser.add_argument(
+        "--oil-root",
+        dest="oil_root",
+        type=Path,
+        default=None,
+        help="Optional root directory of OpenOil 3D spill forecasts (auto-discovers matching cycle_id runs).",
+    )
+    parser.add_argument(
         "--extra-input",
         dest="extra_inputs",
         nargs="*",
@@ -111,6 +118,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             icon_root=args.icon_root,
             rn_root=args.rn_root,
             roms_root=args.roms_root,
+            oil_root=args.oil_root,
             extra_inputs=args.extra_inputs,
             merge_models=bool(args.merge_models),
         )

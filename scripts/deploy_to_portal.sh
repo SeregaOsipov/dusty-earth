@@ -19,6 +19,7 @@ CYCLE=""
 INPUT_DIR=""
 OUTPUT_DIR="/scratch/sims/WRF_run/operational_forecast/portal_web"
 RN_RUN_ROOT="${RN_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/WRF_run/operational_forecast_rn}"
+OIL_RUN_ROOT="${OIL_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/OIL_run/operational_forecast}"
 WORKERS=16
 RETENTION_DAYS=5
 
@@ -35,6 +36,7 @@ Options:
   --workers N           Number of parallel export processes (default: ${WORKERS})
   --retention-days N    Number of daily cycles to retain (default: ${RETENTION_DAYS})
   --rn-root PATH        Optional radionuclide derived outputs root (default: ${RN_RUN_ROOT})
+  --oil-root PATH       Optional OpenOil 3D spill derived outputs root (default: ${OIL_RUN_ROOT})
   -h, --help            Show this help message
 EOF
     exit 0
@@ -64,6 +66,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --rn-root)
             RN_RUN_ROOT="$2"
+            shift 2
+            ;;
+        --oil-root)
+            OIL_RUN_ROOT="$2"
             shift 2
             ;;
         -h|--help)
@@ -149,6 +155,10 @@ fi
 ROMS_RUN_ROOT="${ROMS_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/ROMS_run/operational_forecast}"
 if [ -n "${ROMS_RUN_ROOT}" ] && [ -d "${ROMS_RUN_ROOT}" ]; then
     CMD+=(--roms-root "${ROMS_RUN_ROOT}")
+fi
+
+if [ -n "${OIL_RUN_ROOT}" ] && [ -d "${OIL_RUN_ROOT}" ]; then
+    CMD+=(--oil-root "${OIL_RUN_ROOT}")
 fi
 
 "${CMD[@]}"

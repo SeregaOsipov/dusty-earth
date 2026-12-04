@@ -52,7 +52,8 @@ html, body {
   background-color: #060911;
 }
 
-#particle-canvas {
+#particle-canvas,
+#oil-particle-canvas {
   position: absolute;
   top: 0;
   left: 0;
@@ -60,6 +61,10 @@ html, body {
   height: 100%;
   pointer-events: none;
   z-index: 3;
+}
+
+#oil-particle-canvas {
+  z-index: 4;
 }
 
 .toggle-btn[hidden] {
@@ -1399,6 +1404,45 @@ select.cycle-dropdown option {
 .toggle-btn-rn.active {
   color: #fda4af;
   border-color: rgba(244, 63, 94, 0.55);
+}
+
+.toggle-btn-oil.active {
+  color: #fcd34d;
+  border-color: rgba(217, 119, 6, 0.6);
+}
+
+.oil-sites-btn {
+  background: rgba(217, 119, 6, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 999px;
+  color: #fde68a;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oil-sites-btn:hover {
+  background: rgba(217, 119, 6, 0.32);
+  color: #ffffff;
+}
+
+.oil-budget-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  margin-bottom: 0.35rem;
+  font-size: 0.65rem;
+  color: var(--text-secondary);
+}
+
+.oil-budget-pill {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  padding: 0.12rem 0.4rem;
 }
 
 .setting-label {

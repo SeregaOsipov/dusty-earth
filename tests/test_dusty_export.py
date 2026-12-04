@@ -655,6 +655,121 @@ def test_roms_nested_multidomain_auto_zoom() -> None:
         print("  -> Test 6 (ROMS multi-domain) PASSED.")
 
 
+def test_openoil_coregistration_and_particles() -> None:
+    from datetime import datetime, timezone
+    import xarray as xr
+
+    with tempfile.TemporaryDirectory(prefix="dusty_oil_") as tmpdir:
+        tmp = Path(tmpdir)
+        wrf_nc = create_synthetic_forecast(tmp / "primary_wrf.nc", nt=2, nx=16, ny=16)
+        oil_root = tmp / "oil_run"
+        derived_dir = oil_root / "derived" / "20261022_00"
+        derived_dir.mkdir(parents=True)
+
+        lats = np.arange(25.0, 25.2, 0.01, dtype=np.float64)
+        lons = np.arange(51.4, 51.6, 0.01, dtype=np.float64)
+        t_vals = np.array([
+            datetime(2026, 10, 22, 0, 0, tzinfo=timezone.utc).timestamp(),
+            datetime(2026, 10, 22, 1, 0, tzinfo=timezone.utc).timestamp(),
+        ], dtype=np.float64)
+        shape = (2, len(lats), len(lons))
+        thick = np.zeros(shape, dtype=np.float32)
+        thick[:, 5:8, 5:8] = 12.5
+        toa = np.full((len(lats), len(lons)), np.nan, dtype=np.float32)
+        toa[5:8, 5:8] = 1.0
+
+        oil_ds = xr.Dataset(
+            {
+                "oil_thickness_um": (("time", "lat", "lon"), thick, {"units": "um"}),
+                "oil_submerged_ppb": (("time", "lat", "lon"), np.zeros(shape, dtype=np.float32), {"units": "ppb"}),
+                "oil_toa_hours": (("lat", "lon"), toa, {"units": "h"}),
+                "u10": (("time", "lat", "lon"), np.full(shape, 5.0, dtype=np.float32), {"units": "m s-1"}),
+                "v10": (("time", "lat", "lon"), np.full(shape, -2.0, dtype=np.float32), {"units": "m s-1"}),
+            },
+            coords={
+                "time": ("time", t_vals, {"units": "seconds since 1970-01-01 00:00:00", "calendar": "proleptic_gregorian"}),
+                "lat": ("lat", lats, {"units": "degrees_north"}),
+                "lon": ("lon", lons, {"units": "degrees_east"}),
+            },
+            attrs={
+                "SCENARIO_ID": "ras_laffan",
+                "SCENARIO_NAME": "Ras Laffan LNG Condensate",
+                "OIL_TYPE": "QATAR NORTH FIELD CONDENSATE (NFR-1), MOBIL",
+                "SOURCE_LAT": np.float32(25.10),
+                "SOURCE_LON": np.float32(51.50),
+                "DX": np.float32(1000.0),
+                "DY": np.float32(1000.0),
+            },
+        )
+        oil_ds.to_netcdf(derived_dir / "oil_derived_ras_laffan_20261022_00.nc")
+
+        parts_ds = xr.Dataset(
+            {
+                "lon": (("time", "particle"), np.array([[51.50, 51.51], [51.52, 51.53]], dtype=np.float32)),
+                "lat": (("time", "particle"), np.array([[25.10, 25.11], [25.09, 25.12]], dtype=np.float32)),
+                "depth_m": (("time", "particle"), np.array([[0.0, 4.5], [0.0, 0.0]], dtype=np.float32)),
+                "state": (("time", "particle"), np.array([[0, 1], [0, 2]], dtype=np.uint8)),
+                "mass_kg": (("time", "particle"), np.array([[100.0, 50.0], [90.0, 50.0]], dtype=np.float32)),
+            },
+            coords={
+                "time": ("time", t_vals, {"units": "seconds since 1970-01-01 00:00:00", "calendar": "proleptic_gregorian"}),
+            },
+        )
+        parts_ds.to_netcdf(derived_dir / "oil_particles_ras_laffan_20261022_00.nc")
+
+        impact_meta = {
+            "scenario_id": "ras_laffan",
+            "scenario_name": "Ras Laffan LNG Condensate",
+            "oil_type": "QATAR NORTH FIELD CONDENSATE (NFR-1), MOBIL",
+            "source_lat": 25.10,
+            "source_lon": 51.50,
+            "weathering_timeseries": {
+                "evaporated_pct": [10.0, 62.5],
+                "floating_pct": [85.0, 25.0],
+                "submerged_pct": [5.0, 10.0],
+                "stranded_pct": [0.0, 2.5],
+                "emulsion_water_pct": [0.0, 0.0],
+                "mean_viscosity_pas": [0.001, 0.002],
+            },
+            "qatar_receptors": [
+                {"site": "Ras Laffan SWRO/LNG Intake", "lat": 25.10, "lon": 51.50, "toa_h": 1.0, "peak_thickness_um": 12.5, "peak_submerged_ppb": 0.0, "peak_stranded_gm2": 0.0, "risk_band": "intake_watch"},
+            ],
+            "first_qatar_arrival": {"site": "Ras Laffan SWRO/LNG Intake", "arrival_h": 1.0},
+        }
+        (derived_dir / "qatar_oil_impact_ras_laffan_20261022_00.json").write_text(
+            json.dumps(impact_meta), encoding="utf-8"
+        )
+
+        web_out = tmp / "portal"
+        mpath = export_forecast(
+            input_path=wrf_nc,
+            output_dir=web_out,
+            cycle_str="20261022_00",
+            oil_root=oil_root,
+            workers=2,
+        )
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        cyc = m["cycles"][0]
+        assert cyc["default_model"] == "primary_d01"
+        models = cyc["models"]
+        assert [mod["id"] for mod in models] == ["primary_d01", "oil_ras_laffan"]
+        oil_mod = models[1]
+        assert oil_mod["model_family"] == "oil_spill"
+        assert oil_mod["encoding"] == "float32"
+        assert oil_mod["oil_meta"]["weathering_timeseries"]["evaporated_pct"][-1] == 62.5
+
+        ts0 = oil_mod["timesteps"][0]["files"]
+        assert ts0["oil_toa_hours"]["static"] is True
+        assert (web_out / ts0["oil_toa_hours"]["scalar"]).is_file()
+        op_entry = ts0["oil_particles"]
+        assert op_entry["count"] == 2 and op_entry["stride"] == 5
+        arr = np.frombuffer((web_out / op_entry["bin"]).read_bytes(), dtype="<f4").reshape(-1, 5)
+        assert arr.shape == (2, 5)
+        assert abs(float(arr[1, 3]) - 1.0) < 1e-6  # submerged state == 1
+        assert abs(float(arr[1, 2]) - 4.5) < 1e-5  # depth_m == 4.5
+        print("  -> Test 7 (OpenOil co-registration + particles.bin) PASSED.")
+
+
 def run_verification_test() -> None:
     print("======================================================================")
     print(" Running Dusty Earth Multi-Model Verification Suite")
@@ -665,6 +780,7 @@ def run_verification_test() -> None:
     test_radionuclide_co_registration_and_defaults()
     test_incremental_bin_cache_reuse()
     test_roms_nested_multidomain_auto_zoom()
+    test_openoil_coregistration_and_particles()
     print("======================================================================")
     print(" ALL VERIFICATION CHECKS PASSED (100% OK)")
     print("======================================================================")

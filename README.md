@@ -92,6 +92,7 @@ dusty-export \
   --icon-root /scratch/sims/ICON_run/operational_forecast \
   --rn-root /scratch/sims/WRF_run/operational_forecast_rn \
   --roms-root /scratch/sims/ROMS_run/operational_forecast \
+  --oil-root /scratch/sims/OIL_run/operational_forecast \
   --output /scratch/sims/WRF_run/operational_forecast/portal_web \
   --cycle 20261114_00 \
   --workers 6
@@ -105,6 +106,7 @@ Parameters:
 - `--icon-root`: (Optional) Root directory of ICON-ART simulations (e.g. `/scratch/sims/ICON_run/operational_forecast`) to auto-discover matching `cycle_id` outputs.
 - `--rn-root`: (Optional) Root directory of radionuclide dispersion derived outputs (e.g. `/scratch/sims/WRF_run/operational_forecast_rn`) discovering `derived/<cycle_id>/rn_derived_*_<cycle_id>.nc` and attaching sibling `qatar_impact_*_<cycle_id>.json` metadata (`radionuclide_meta`).
 - `--roms-root`: (Optional) Root directory of ROMS regional ocean forecasts (e.g. `/scratch/sims/ROMS_run/operational_forecast`) discovering coarse-to-fine `roms_*.nc` ocean models (`1 km` Arabian Gulf & Oman $\rightarrow$ `250 m` Qatar Peninsula).
+- `--oil-root`: (Optional) Root directory of 3D OpenOil spill forecasts (e.g. `/scratch/sims/OIL_run/operational_forecast`) discovering `derived/<cycle_id>/oil_derived_*_<cycle_id>.nc`, per-timestep Lagrangian super-particles (`oil_particles/sXXXXXX.bin`), and Qatar desalination/weathering metadata (`oil_meta`).
 - `--extra-input`: (Optional) Additional model output directories/files to co-register in the cycle.
 - `--merge-models`: (Optional) Preserve existing models registered for `cycle_id` in `manifest.json` so independent ocean and atmospheric pipelines can co-register asynchronously.
 - `-v, --variables`: (Optional) Comma-separated / space-separated variable IDs to export (defaults to all registered).
@@ -161,6 +163,7 @@ DEFAULT_REGISTRY["sconc_seasalt"] = VariableConfig(
 | `↑` / `↓` | Switch to previous / next forecast variable layer |
 | `Home` / `End` | Jump to forecast initialization ($T+00$) / final timestep |
 | `W` | Toggle animated wind streamlines overlay |
+| `O` | Toggle Lagrangian oil super-particle cloud overlay (visible for `oil_spill` models) |
 | `B` | Toggle 3D urban buildings layer |
 | `T` | Toggle 3D PALM vegetation canopy layer |
 | `L` | Toggle loop mode (Continuous `Repeat` vs `Bounce`) |

@@ -9,6 +9,8 @@ export class MapEngine {
     this.map = null;
     this.particleCanvas = document.getElementById("particle-canvas");
     this.particleCtx = this.particleCanvas ? this.particleCanvas.getContext("2d") : null;
+    this.oilParticleCanvas = document.getElementById("oil-particle-canvas");
+    this.oilParticleCtx = this.oilParticleCanvas ? this.oilParticleCanvas.getContext("2d") : null;
     this.onMoveCallbacks = [];
     this.onStyleLoadCallbacks = [];
     this.styleReady = false;
@@ -446,6 +448,16 @@ export class MapEngine {
       const ctx = this.particleCanvas.getContext("2d");
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+    if (this.oilParticleCanvas) {
+      this.oilParticleCanvas.width = width * dpr;
+      this.oilParticleCanvas.height = height * dpr;
+      this.oilParticleCanvas.style.width = `${width}px`;
+      this.oilParticleCanvas.style.height = `${height}px`;
+      const octx = this.oilParticleCanvas.getContext("2d");
+      if (octx) {
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
     }
   }

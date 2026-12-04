@@ -41,11 +41,12 @@ class ModelSourceSpec:
     name: str
     short_name: str
     badge: str
-    model_family: str  # "wrf" | "palm" | "icon" | "radionuclide" | "generic"
+    model_family: str  # "wrf" | "palm" | "icon" | "radionuclide" | "roms" | "oil_spill" | "generic"
     resolution_m: float
     files: List[Path]
     aux_file: Optional[Path] = None
     static_file: Optional[Path] = None
+    particles_file: Optional[Path] = None
     domain_tag: str = "d01"
     min_auto_zoom: float = 0.0
     exit_auto_zoom: float = 0.0
@@ -396,6 +397,7 @@ def _discover_models(
     icon_root: Optional[Union[str, Path]] = None,
     rn_root: Optional[Union[str, Path]] = None,
     roms_root: Optional[Union[str, Path]] = None,
+    oil_root: Optional[Union[str, Path]] = None,
     extra_inputs: Optional[Sequence[Union[str, Path]]] = None,
 ) -> Tuple[str, datetime, List[ModelSourceSpec]]:
     """Discover all model streams (WRF d01..d0N, PALM-4U domains, or generic NetCDF) for the cycle."""
@@ -479,7 +481,7 @@ def _discover_models(
                     exit_auto_zoom=exit_z,
                 ))
         else:
-            roms_specs = _discover_roms_models_in_dir(p) if roms_root is None else []
+            roms_specs = _discover_roms_models_in_dir(p)
             if roms_specs:
                 specs.extend(roms_specs)
             else:
@@ -617,7 +619,7 @@ def _discover_models(
                 ))
 
     # 2d. Discover ROMS regional ocean forecasts under roms_root
-    if roms_root is not None:
+    if roms_root is not None and not any(s.model_family == "roms" for s in specs):
         rm = Path(roms_root)
         if rm.is_dir():
             for base_cand in (rm / "output" / cycle_id, rm / cycle_id, rm):
@@ -626,6 +628,67 @@ def _discover_models(
                     if found_specs:
                         specs.extend(found_specs)
                         break
+
+    # 2e. Discover OpenOil 3D spill scenarios under oil_root
+    if oil_root is not None:
+        oil_r = Path(oil_root)
+        if oil_r.is_dir():
+            oil_files: List[Path] = []
+            for base_cand in (oil_r / "derived" / cycle_id, oil_r / cycle_id, oil_r):
+                if base_cand.is_dir():
+                    found = sorted(base_cand.glob(f"oil_derived_*_{cycle_id}.nc"))
+                    if found:
+                        oil_files = [f for f in found if f.is_file() or f.is_symlink()]
+                        break
+            for of in oil_files:
+                with open_dataset_safe(of) as ods:
+                    _, _, gm = extract_coordinates(ods)
+                    sid = str(ods.attrs.get("SCENARIO_ID", "")).strip()
+                    if not sid:
+                        m = re.match(rf"^oil_derived_(.+?)_{re.escape(cycle_id)}\.nc$", of.name)
+                        sid = m.group(1) if m else of.stem.replace("oil_derived_", "")
+                    sname = str(ods.attrs.get("SCENARIO_NAME", sid.replace("_", " ").title())).strip()
+                    oil_type = str(ods.attrs.get("OIL_TYPE", "Crude Oil")).strip()
+                    src_lat = ods.attrs.get("SOURCE_LAT")
+                    src_lon = ods.attrs.get("SOURCE_LON")
+                res_m = gm.dx_m if gm.dx_m > 0 else 500.0
+                badge = format_resolution_badge(res_m)
+
+                extra_meta: Dict[str, Any] = {}
+                impact_fp = of.parent / f"qatar_oil_impact_{sid}_{cycle_id}.json"
+                if impact_fp.is_file():
+                    try:
+                        extra_meta["oil_meta"] = json.loads(impact_fp.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+                if "oil_meta" not in extra_meta:
+                    om_fb: Dict[str, Any] = {
+                        "cycle_id": cycle_id,
+                        "scenario_id": sid,
+                        "scenario_name": sname,
+                        "oil_type": oil_type,
+                    }
+                    if src_lat is not None and np.isfinite(float(src_lat)):
+                        om_fb["source_lat"] = float(src_lat)
+                    if src_lon is not None and np.isfinite(float(src_lon)):
+                        om_fb["source_lon"] = float(src_lon)
+                    extra_meta["oil_meta"] = om_fb
+
+                particles_cand = of.parent / f"oil_particles_{sid}_{cycle_id}.nc"
+                specs.append(ModelSourceSpec(
+                    id=f"oil_{sid}",
+                    name=f"Oil Spill — {sname} ({badge})",
+                    short_name=f"🛢️ {sname} {badge}",
+                    badge=badge,
+                    model_family="oil_spill",
+                    resolution_m=res_m,
+                    files=[of],
+                    particles_file=particles_cand if particles_cand.is_file() else None,
+                    domain_tag="oil",
+                    min_auto_zoom=99.0,
+                    exit_auto_zoom=99.0,
+                    extra_meta=extra_meta,
+                ))
 
     # 3. Discover any explicit extra inputs
     if extra_inputs:
@@ -648,10 +711,15 @@ def _discover_models(
         if cnt > 1:
             sp.id = f"{sp.id}_{cnt}"
 
-    # Order non-radionuclide coarsest (lowest zoom) -> finest (highest zoom);
-    # keep radionuclide emergency scenarios after primary air-quality models so
-    # wrf_d01 remains models[0] (default_model).
-    specs.sort(key=lambda s: (1 if s.model_family == "radionuclide" else 0, -s.resolution_m, s.id))
+    # Order standard models coarsest -> finest first so wrf_d01 stays models[0];
+    # opt-in hazard scenarios (`radionuclide`, `oil_spill`) follow.
+    specs.sort(
+        key=lambda s: (
+            2 if s.model_family == "oil_spill" else (1 if s.model_family == "radionuclide" else 0),
+            -s.resolution_m,
+            s.id,
+        )
+    )
     specs[0].min_auto_zoom = 0.0
     specs[0].exit_auto_zoom = 0.0
 
@@ -719,6 +787,61 @@ def _write_array_bin(arr: np.ndarray, out_path: Path, use_uint16: bool) -> Dict[
         "qmin": round(qmin, 6),
         "qmax": round(qmax, 6),
     }
+
+
+def _export_oil_particle_frames(
+    *,
+    particles_file: Path,
+    out_dir: Path,
+    cycle_id: str,
+    model_id: str,
+    cycle_dt: datetime,
+    timesteps_results: List[Dict[str, Any]],
+) -> None:
+    """Export per-timestep packed Float32 Lagrangian particle buffers `[lon, lat, depth_m, state, mass_kg]`."""
+    with open_dataset_safe(particles_file) as pds:
+        p_dts = extract_timestamps(pds, fallback_start=cycle_dt, file_index=0)
+        p_secs = np.asarray([(t - cycle_dt).total_seconds() for t in p_dts], dtype=np.float64)
+        lon_arr = np.asarray(pds["lon"].values, dtype=np.float32)
+        lat_arr = np.asarray(pds["lat"].values, dtype=np.float32)
+        dep_arr = np.asarray(pds["depth_m"].values, dtype=np.float32) if "depth_m" in pds else np.zeros_like(lon_arr)
+        st_arr = np.asarray(pds["state"].values, dtype=np.uint8)
+        mass_arr = np.asarray(pds["mass_kg"].values, dtype=np.float32) if "mass_kg" in pds else np.ones_like(lon_arr)
+
+    if len(p_secs) == 0:
+        return
+    part_dir = out_dir / "cycles" / cycle_id / model_id / "oil_particles"
+    part_dir.mkdir(parents=True, exist_ok=True)
+
+    for ts in timesteps_results:
+        lead_s = int(ts["lead_seconds"])
+        diffs = np.abs(p_secs - float(lead_s))
+        t_idx = int(np.argmin(diffs))
+        if float(diffs[t_idx]) > 900.0:
+            continue
+        st_row = st_arr[t_idx]
+        lo_row = lon_arr[t_idx]
+        la_row = lat_arr[t_idx]
+        valid = np.isin(st_row, (0, 1, 2)) & np.isfinite(lo_row) & np.isfinite(la_row)
+        cnt = int(np.sum(valid))
+        rel_path = f"cycles/{cycle_id}/{model_id}/oil_particles/s{lead_s:06d}.bin"
+        out_fp = out_dir / rel_path
+        if cnt > 0:
+            packed = np.column_stack([
+                lo_row[valid],
+                la_row[valid],
+                dep_arr[t_idx][valid],
+                st_row[valid].astype(np.float32),
+                mass_arr[t_idx][valid],
+            ]).astype("<f4", copy=False)
+            packed.tofile(out_fp)
+        else:
+            np.empty((0, 5), dtype="<f4").tofile(out_fp)
+        ts.setdefault("files", {})["oil_particles"] = {
+            "bin": rel_path,
+            "stride": 5,
+            "count": cnt,
+        }
 
 
 def _process_open_timestep(
@@ -934,12 +1057,13 @@ def export_forecast(
     icon_root: Optional[Union[str, Path]] = None,
     rn_root: Optional[Union[str, Path]] = None,
     roms_root: Optional[Union[str, Path]] = None,
+    oil_root: Optional[Union[str, Path]] = None,
     extra_inputs: Optional[Sequence[Union[str, Path]]] = None,
     merge_models: bool = False,
 ) -> Path:
     """
     Main multi-model export engine:
-      1. Discovers WRF nested domains, ICON-ART, PALM-4U LES simulations, Radionuclide scenarios, or generic NetCDFs.
+      1. Discovers WRF nested domains, ICON-ART, PALM-4U LES simulations, Radionuclide, ROMS, OpenOil, or generic NetCDFs.
       2. Matches valid variables per model against registry (filtering all-NaN dummies).
       3. Uses ProcessPoolExecutor batches to dump Float32 / Uint16 binary buffers at native timesteps.
       4. Compiles and updates manifest.json with backward-compatible top-level defaults + models[].
@@ -955,6 +1079,7 @@ def export_forecast(
         icon_root=icon_root,
         rn_root=rn_root,
         roms_root=roms_root,
+        oil_root=oil_root,
         extra_inputs=extra_inputs,
     )
 
@@ -1080,7 +1205,7 @@ def export_forecast(
             print(f"[Dusty Earth] WARNING: No populated valid timesteps for model {sp.id}; skipping.")
             continue
         total_cell_steps = grid_meta.nx * grid_meta.ny * max(1, n_tasks)
-        is_log_or_rn = (sp.model_family == "radionuclide") or any(v.log_scale for v in all_model_vars)
+        is_log_or_rn = (sp.model_family in ("radionuclide", "oil_spill")) or any(v.log_scale for v in all_model_vars)
         use_uint16 = (not is_log_or_rn) and (
             (grid_meta.nx * grid_meta.ny) > QUANTIZE_CELL_THRESHOLD
             or total_cell_steps > QUANTIZE_TOTAL_CELL_STEPS_THRESHOLD
@@ -1245,6 +1370,20 @@ def export_forecast(
 
         timesteps_results.sort(key=lambda x: x["lead_seconds"])
 
+        # Export optional per-timestep Lagrangian super-particle clouds (`particles.bin`)
+        if sp.particles_file is not None and sp.particles_file.is_file():
+            try:
+                _export_oil_particle_frames(
+                    particles_file=sp.particles_file,
+                    out_dir=out_dir,
+                    cycle_id=cycle_id,
+                    model_id=sp.id,
+                    cycle_dt=cycle_dt,
+                    timesteps_results=timesteps_results,
+                )
+            except Exception as exc:
+                print(f"[Dusty Earth] WARNING: Failed exporting Lagrangian particles for {sp.id}: {exc}")
+
         model_entry: Dict[str, Any] = {
             "id": sp.id,
             "name": sp.name,
@@ -1292,6 +1431,13 @@ def export_forecast(
     if merge_models and prev_models_by_id:
         preserved_models = [m for mid, m in prev_models_by_id.items() if mid not in active_model_ids]
         models_meta = preserved_models + models_meta
+        models_meta.sort(
+            key=lambda m: (
+                2 if m.get("model_family") == "oil_spill" else (1 if m.get("model_family") == "radionuclide" else 0),
+                -float(m.get("resolution_m") or 0.0),
+                str(m.get("id") or ""),
+            )
+        )
 
     if not models_meta:
         raise RuntimeError(f"No valid forecast variables exported for cycle {cycle_id}")

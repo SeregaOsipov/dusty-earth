@@ -18,6 +18,7 @@
   <!-- Fullscreen Map Canvas Stage -->
   <div id="map"></div>
   <canvas id="particle-canvas"></canvas>
+  <canvas id="oil-particle-canvas"></canvas>
   <div id="domain-preview-overlay" class="domain-preview-overlay" aria-hidden="true"></div>
   <div id="tour-stage-banner" class="tour-stage-banner" aria-live="polite" hidden>
     <span class="tour-stage-dot"></span>
@@ -46,6 +47,10 @@
     <div class="overlay-toggles">
       <button id="btn-toggle-wind" class="toggle-btn active" title="Toggle Wind Streamlines (W)">
         <span>💨 Streamlines</span>
+        <span class="toggle-state" style="font-size:0.65rem;">ON</span>
+      </button>
+      <button id="btn-toggle-oil-particles" class="toggle-btn active" title="Toggle Lagrangian Oil Super-Particles (O)" hidden>
+        <span>🟠 Oil Particles</span>
         <span class="toggle-state" style="font-size:0.65rem;">ON</span>
       </button>
       <button id="btn-toggle-buildings" class="toggle-btn active" title="Toggle 3D Urban Buildings (B)">
@@ -80,6 +85,10 @@
       </button>
       <button id="btn-setting-rn-tour" class="toggle-btn toggle-btn-rn" type="button" title="Dedicated showcase of hypothetical radionuclide dispersion scenarios" hidden>
         <span>☢️ Radionuclide Demo</span>
+        <span class="toggle-state" style="font-size:0.65rem;">OFF</span>
+      </button>
+      <button id="btn-setting-oil-tour" class="toggle-btn toggle-btn-oil" type="button" title="Cycle 3D OpenOil spill preparedness scenarios" hidden>
+        <span>🛢️ Oil Spill Demo</span>
         <span class="toggle-state" style="font-size:0.65rem;">OFF</span>
       </button>
     </div>
@@ -141,7 +150,7 @@
         <div class="info-section">
           <div class="info-section-label">Operational System</div>
           <p class="info-section-text">
-            High-Resolution Multi-Scale Atmospheric, Urban &amp; Dispersion Forecasting System (WRF-Chem / ICON-ART / PALM-4U / Radionuclide modeling pipeline + WebGL visualization engine).
+            High-Resolution Multi-Scale Atmospheric, Urban, Ocean &amp; Dispersion Forecasting System (WRF-Chem / ICON-ART / PALM-4U / ROMS / Radionuclide / OpenOil modeling pipeline + WebGL visualization engine).
           </p>
         </div>
 
