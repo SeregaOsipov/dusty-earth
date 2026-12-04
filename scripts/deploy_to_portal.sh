@@ -146,6 +146,11 @@ if [ -n "${RN_RUN_ROOT}" ] && [ -d "${RN_RUN_ROOT}" ]; then
     CMD+=(--rn-root "${RN_RUN_ROOT}")
 fi
 
+ROMS_RUN_ROOT="${ROMS_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/ROMS_run/operational_forecast}"
+if [ -n "${ROMS_RUN_ROOT}" ] && [ -d "${ROMS_RUN_ROOT}" ]; then
+    CMD+=(--roms-root "${ROMS_RUN_ROOT}")
+fi
+
 "${CMD[@]}"
 
 # 5. Prune Old Rendered Cycles (Keep newest RETENTION_DAYS cycles)

@@ -78,6 +78,8 @@ def derive_auto_zoom_thresholds(resolution_m: float) -> Tuple[float, float]:
         return 5.7, 5.3
     if resolution_m >= 1000.0:
         return 6.9, 6.4
+    if resolution_m >= 200.0:
+        return 7.8, 7.3
     if resolution_m >= 40.0:
         return 10.5, 10.0
     if resolution_m >= 5.0:
@@ -328,12 +330,72 @@ def _discover_palm_models_in_dir(palm_dir: Path, case_name: str) -> List[ModelSo
     return specs
 
 
+def _discover_roms_models_in_dir(roms_dir: Path) -> List[ModelSourceSpec]:
+    """Discover one or more ROMS regional/nested ocean streams sorted coarse-to-fine."""
+    grouped: Dict[str, List[Path]] = {}
+    for f in sorted(roms_dir.glob("roms_*.nc")):
+        if not (f.is_file() or f.is_symlink()):
+            continue
+        m = re.match(r"^roms_(.+?)_\d{8}\.nc$", f.name)
+        dom_key = m.group(1) if m else "default"
+        grouped.setdefault(dom_key, []).append(f)
+
+    if not grouped:
+        return []
+
+    specs: List[ModelSourceSpec] = []
+    for dom_key, dfiles in sorted(grouped.items()):
+        with open_dataset_safe(dfiles[0]) as ds0:
+            _, _, gm = extract_coordinates(ds0)
+        res_m = gm.dx_m if gm.dx_m > 0 else 1000.0
+        badge = format_resolution_badge(res_m)
+
+        if dom_key == "arabian_gulf_2km":
+            mod_id = "roms_2km"
+            title_area = "Arabian Gulf & Oman"
+        elif "gulf" in dom_key:
+            mod_id = f"roms_{dom_key}"
+            title_area = "Arabian Gulf & Oman"
+        elif "qatar" in dom_key:
+            mod_id = f"roms_{dom_key}"
+            title_area = "Qatar Peninsula"
+        else:
+            mod_id = f"roms_{dom_key}"
+            title_area = dom_key.replace("_", " ").title()
+
+        short_area = "ROMS" if "gulf" in dom_key else "ROMS Qatar" if "qatar" in dom_key else "ROMS"
+        specs.append(ModelSourceSpec(
+            id=mod_id,
+            name=f"ROMS {badge} ({title_area})",
+            short_name=f"{short_area} {badge}",
+            badge=badge,
+            model_family="roms",
+            resolution_m=res_m,
+            files=dfiles,
+            domain_tag="d01",
+            min_auto_zoom=0.0,
+            exit_auto_zoom=0.0,
+        ))
+
+    specs.sort(key=lambda sp: sp.resolution_m, reverse=True)
+    for idx, sp in enumerate(specs):
+        if idx == 0:
+            sp.min_auto_zoom = 0.0
+            sp.exit_auto_zoom = 0.0
+        else:
+            min_z, exit_z = derive_auto_zoom_thresholds(sp.resolution_m)
+            sp.min_auto_zoom = min_z
+            sp.exit_auto_zoom = exit_z
+    return specs
+
+
 def _discover_models(
     input_path: Union[str, Path],
     cycle_str: Optional[str],
     palm_root: Optional[Union[str, Path]] = None,
     icon_root: Optional[Union[str, Path]] = None,
     rn_root: Optional[Union[str, Path]] = None,
+    roms_root: Optional[Union[str, Path]] = None,
     extra_inputs: Optional[Sequence[Union[str, Path]]] = None,
 ) -> Tuple[str, datetime, List[ModelSourceSpec]]:
     """Discover all model streams (WRF d01..d0N, PALM-4U domains, or generic NetCDF) for the cycle."""
@@ -417,20 +479,24 @@ def _discover_models(
                     exit_auto_zoom=exit_z,
                 ))
         else:
-            generic_files = discover_input_files(p)
-            with open_dataset_safe(generic_files[0]) as ds0:
-                _, _, gm = extract_coordinates(ds0)
-            res_m = gm.dx_m if gm.dx_m > 0 else 10000.0
-            badge = format_resolution_badge(res_m)
-            specs.append(ModelSourceSpec(
-                id="forecast_d01",
-                name=f"Forecast ({badge})",
-                short_name=f"Model {badge}",
-                badge=badge,
-                model_family="generic",
-                resolution_m=res_m,
-                files=generic_files,
-            ))
+            roms_specs = _discover_roms_models_in_dir(p) if roms_root is None else []
+            if roms_specs:
+                specs.extend(roms_specs)
+            else:
+                generic_files = discover_input_files(p)
+                with open_dataset_safe(generic_files[0]) as ds0:
+                    _, _, gm = extract_coordinates(ds0)
+                res_m = gm.dx_m if gm.dx_m > 0 else 10000.0
+                badge = format_resolution_badge(res_m)
+                specs.append(ModelSourceSpec(
+                    id="forecast_d01",
+                    name=f"Forecast ({badge})",
+                    short_name=f"Model {badge}",
+                    badge=badge,
+                    model_family="generic",
+                    resolution_m=res_m,
+                    files=generic_files,
+                ))
 
     # 2. Discover PALM-4U simulations for matching cycle_id under palm_root
     if palm_root is not None:
@@ -549,6 +615,17 @@ def _discover_models(
                     exit_auto_zoom=99.0,
                     extra_meta=extra_meta,
                 ))
+
+    # 2d. Discover ROMS regional ocean forecasts under roms_root
+    if roms_root is not None:
+        rm = Path(roms_root)
+        if rm.is_dir():
+            for base_cand in (rm / "output" / cycle_id, rm / cycle_id, rm):
+                if base_cand.is_dir():
+                    found_specs = _discover_roms_models_in_dir(base_cand)
+                    if found_specs:
+                        specs.extend(found_specs)
+                        break
 
     # 3. Discover any explicit extra inputs
     if extra_inputs:
@@ -856,7 +933,9 @@ def export_forecast(
     palm_root: Optional[Union[str, Path]] = None,
     icon_root: Optional[Union[str, Path]] = None,
     rn_root: Optional[Union[str, Path]] = None,
+    roms_root: Optional[Union[str, Path]] = None,
     extra_inputs: Optional[Sequence[Union[str, Path]]] = None,
+    merge_models: bool = False,
 ) -> Path:
     """
     Main multi-model export engine:
@@ -875,6 +954,7 @@ def export_forecast(
         palm_root=palm_root,
         icon_root=icon_root,
         rn_root=rn_root,
+        roms_root=roms_root,
         extra_inputs=extra_inputs,
     )
 
@@ -898,9 +978,10 @@ def export_forecast(
     cycle_out_dir = out_dir / "cycles" / cycle_id
     cycle_out_dir.mkdir(parents=True, exist_ok=True)
     active_model_ids = {s.id for s in specs}
-    for sub in list(cycle_out_dir.iterdir()):
-        if sub.is_dir() and sub.name not in active_model_ids:
-            shutil.rmtree(sub, ignore_errors=True)
+    if not merge_models:
+        for sub in list(cycle_out_dir.iterdir()):
+            if sub.is_dir() and sub.name not in active_model_ids:
+                shutil.rmtree(sub, ignore_errors=True)
 
     models_meta: List[Dict[str, Any]] = []
     var_filter = set(variables) if variables else None
@@ -1208,6 +1289,10 @@ def export_forecast(
 
         models_meta.append(model_entry)
 
+    if merge_models and prev_models_by_id:
+        preserved_models = [m for mid, m in prev_models_by_id.items() if mid not in active_model_ids]
+        models_meta = preserved_models + models_meta
+
     if not models_meta:
         raise RuntimeError(f"No valid forecast variables exported for cycle {cycle_id}")
 
@@ -1312,11 +1397,19 @@ def update_manifest(
     }
 
     sorted_cycles = sorted(existing_cycles.values(), key=lambda c: c["id"], reverse=True)
+    default_cid = next(
+        (
+            c["id"]
+            for c in sorted_cycles
+            if any(m.get("model_family") in ("wrf", "icon") for m in c.get("models", []))
+        ),
+        sorted_cycles[0]["id"] if sorted_cycles else cycle_id,
+    )
     manifest_payload = {
         "app": "Dusty Earth",
         "version": "0.2.0",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "default_cycle": sorted_cycles[0]["id"] if sorted_cycles else cycle_id,
+        "default_cycle": default_cid,
         "cycles": sorted_cycles,
     }
 

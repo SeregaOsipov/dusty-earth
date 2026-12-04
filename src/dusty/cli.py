@@ -75,12 +75,25 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Optional root directory of radionuclide dispersion derived outputs (auto-discovers matching cycle_id runs).",
     )
     parser.add_argument(
+        "--roms-root",
+        dest="roms_root",
+        type=Path,
+        default=None,
+        help="Optional root directory of ROMS regional ocean forecasts (auto-discovers matching cycle_id runs).",
+    )
+    parser.add_argument(
         "--extra-input",
         dest="extra_inputs",
         nargs="*",
         type=Path,
         default=None,
         help="Additional model output directories/files to co-register in this cycle.",
+    )
+    parser.add_argument(
+        "--merge-models",
+        dest="merge_models",
+        action="store_true",
+        help="Preserve existing models registered for this cycle in manifest.json.",
     )
     return parser.parse_args(argv)
 
@@ -97,7 +110,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             palm_root=args.palm_root,
             icon_root=args.icon_root,
             rn_root=args.rn_root,
+            roms_root=args.roms_root,
             extra_inputs=args.extra_inputs,
+            merge_models=bool(args.merge_models),
         )
     except Exception as e:
         print(f"\n[ERROR] dusty-export failed: {e}", file=sys.stderr)

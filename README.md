@@ -4,14 +4,14 @@
 [![Platform](https://img.shields.io/badge/Platform-Static%20WebGL%20%2F%20MapLibre-blue)]()
 [![Python](https://img.shields.io/badge/Python-3.10%2B-informational)]()
 
-> **Dusty Earth** is a standalone, GPU-accelerated (WebGL / MapLibre GL) multi-scale visualization platform for operational numerical weather, air quality, and greenhouse gas forecasts (`WRF-Chem`, `PALM-4U`, `ICON-ART`). Designed to zoom seamlessly from synoptic/regional dust storms (`10 km` / `2 km`) down to city-scale SLUrb (`100 m`) and building-resolving urban LES (`10 m` / `1 m`) at sub-hourly and `1-minute` temporal cadences.
+> **Dusty Earth** is a standalone, GPU-accelerated (WebGL / MapLibre GL) multi-scale visualization platform for operational numerical weather, air quality, greenhouse gas, and regional ocean forecasts (`WRF-Chem`, `ICON-ART`, `PALM-4U`, `ROMS / COAWST`). Designed to zoom seamlessly from synoptic/regional dust storms and ocean basins (`10 km` / `2 km` / `1 km`) down to coastal shelves (`250 m`), city-scale SLUrb (`100 m`), and building-resolving urban LES (`10 m` / `1 m`) at sub-hourly (`10-min` / `15-min`) and `1-minute` temporal cadences.
 
 ---
 
 ## Key Highlights
 
 - **Compact Windy-Style Model Pill Capsule, Resolution Popover & Live Hover Preview**:
-  Co-registers **8 forecast streams across 4 model families** inside a single cycle manifest (`manifest.json`) — **`WRF-Chem`** (`10 km d01`, `2 km d02`), **`ICON-ART`** (`4.86 km DOM01`, `2.43 km DOM02`), **`PALM-4U`** (`100 m SLUrb`, `10 m / 1 m LES`), and opt-in **`☢ Radionuclide`** emergency preparedness scenarios (`10 km Bushehr`, `10 km Barakah`) — using a single-row minimalist bottom capsule paired with a clean popover pill grid (`_groupModelsByFamily`, without scrollers or header clutter). Hovering or focusing a family group or resolution chip projects a live crisp geographic footprint outline & corner label on the map (`_showDomainPreview`, without center beacon clutter), alongside zoom-driven auto-switching hysteresis (`6.9/6.4`, `5.7/5.3`, `10.5/10.0`, `12.2/11.7`, `14.0/13.5`), auto-tilt on urban LES zoom-in, and manual model pinning. Radionuclide scenarios stay sorted after air-quality models so `wrf_d01` remains `default_model`, and `_evaluateAutoModel` excludes `radionuclide` models so zoom/pan never switches away from air quality or yanks a user inspecting a radionuclide plume.
+  Co-registers **multiple forecast streams across 5 model families** inside a single cycle manifest (`manifest.json`) — **`WRF-Chem`** (`10 km d01`, `2 km d02`), **`ICON-ART`** (`4.86 km DOM01`, `2.43 km DOM02`), **`ROMS`** (`1 km` / `2 km` Arabian Gulf & Oman parent $\rightarrow$ `250 m` Qatar Peninsula nest), **`PALM-4U`** (`100 m SLUrb`, `10 m / 1 m LES`), and opt-in **`☢ Radionuclide`** emergency preparedness scenarios (`10 km Bushehr`, `10 km Barakah`) — using a single-row minimalist bottom capsule paired with a clean popover pill grid (`_groupModelsByFamily`, without scrollers or header clutter). Hovering or focusing a family group or resolution chip projects a live crisp geographic footprint outline & corner label on the map (`_showDomainPreview`, without center beacon clutter), alongside zoom-driven auto-switching hysteresis (`6.9/6.4`, `5.7/5.3`, `7.8/7.3`, `10.5/10.0`, `12.2/11.7`, `14.0/13.5`), auto-tilt on urban LES zoom-in, and manual model pinning. Radionuclide scenarios stay sorted after air-quality models so `wrf_d01` remains `default_model`, and `_evaluateAutoModel` excludes `radionuclide` models so zoom/pan never switches away from air quality or yanks a user inspecting a radionuclide plume.
 - **WebGL Scene-Graph `CanvasSource`, 3D Urban Morphology & Base-Map Footprint Cutout**:
   Renders scalar fields natively inside MapLibre's WebGL scene graph via `CanvasSource` (`nearest` texel filtering on PALM building masks), overlaid with 1:1 dissolved 3D static-driver buildings and 3-tier LAD tree canopy polygons (`buildings_extractor.py`, `buildings-layer.js`) plus a regional OpenFreeMap 3D context cutout (`[">", ["distance", polyFeat], 0]`) suppressing conflicting OSM building outlines and 3D extrusions inside active PALM domains. Includes proper WebGL layer z-ordering (`get3DBeforeLayerId`), ground-contact ambient occlusion outlines (`OSM_BLDG_AO_LAYER`, `PALM_BLDG_AO_LAYER`), directional roof/wall map lighting (`map.setLight`), and an interactive **3D Building Opacity slider (`30%–100%`)** in Settings (`setBuildingOpacity`).
 - **Operational Variable Tabs (`Dust & Aerosols`, `Gases`, `GHGs`, `🚨 Emergency & Stakeholder`, `☢️ Radionuclide Physics`, `Meteorology`, `Solar Energy`; Default `wind10m`)**:
@@ -91,25 +91,28 @@ dusty-export \
   --palm-root /scratch/sims/PALM_run/operational_forecast \
   --icon-root /scratch/sims/ICON_run/operational_forecast \
   --rn-root /scratch/sims/WRF_run/operational_forecast_rn \
+  --roms-root /scratch/sims/ROMS_run/operational_forecast \
   --output /scratch/sims/WRF_run/operational_forecast/portal_web \
   --cycle 20261114_00 \
   --workers 6
 ```
 
 Parameters:
-- `-i, --input`: Path to a NetCDF/`wrfout` file or directory containing model outputs (`wrfout`, `icon-art`, `palm-4u`, `cams`).
+- `-i, --input`: Path to a NetCDF/`wrfout` file or directory containing model outputs (`wrfout`, `icon-art`, `palm-4u`, `roms_*.nc`, `cams`).
 - `-o, --output`: Web portal root directory where `index.html`, `manifest.json`, and `cycles/` reside (served at `http://10.161.93.135:8080/`, while the legacy static WebP portal resides at `/static`).
 - `-c, --cycle`: (Optional) Forecast cycle ID (e.g. `20261114_00`). Automatically detected if omitted.
 - `--palm-root`: (Optional) Root directory of PALM-4U runs (`doha_forecast_100m`, `doha_forecast_chem`) to auto-discover and co-register matching cycle runs alongside static 3D buildings/canopy.
 - `--icon-root`: (Optional) Root directory of ICON-ART simulations (e.g. `/scratch/sims/ICON_run/operational_forecast`) to auto-discover matching `cycle_id` outputs.
 - `--rn-root`: (Optional) Root directory of radionuclide dispersion derived outputs (e.g. `/scratch/sims/WRF_run/operational_forecast_rn`) discovering `derived/<cycle_id>/rn_derived_*_<cycle_id>.nc` and attaching sibling `qatar_impact_*_<cycle_id>.json` metadata (`radionuclide_meta`).
+- `--roms-root`: (Optional) Root directory of ROMS regional ocean forecasts (e.g. `/scratch/sims/ROMS_run/operational_forecast`) discovering coarse-to-fine `roms_*.nc` ocean models (`1 km` Arabian Gulf & Oman $\rightarrow$ `250 m` Qatar Peninsula).
 - `--extra-input`: (Optional) Additional model output directories/files to co-register in the cycle.
+- `--merge-models`: (Optional) Preserve existing models registered for `cycle_id` in `manifest.json` so independent ocean and atmospheric pipelines can co-register asynchronously.
 - `-v, --variables`: (Optional) Comma-separated / space-separated variable IDs to export (defaults to all registered).
 - `-w, --workers`: Number of parallel multiprocessing workers for batched grid extraction (default: `min(8, cpu_count)`).
 
 ### 3. Operational Automation & Cache Hygiene (Stage 4 Integration)
 
-Automatically invoked by `/home/osipovs/Models/operational-forecasting/scripts/run_portal_postproc.sh` at the end of every forecast simulation (or run standalone) to deploy new cycles to the root portal and prune cycles older than 5 days. `deploy_to_portal.sh` automatically discovers `PALM_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/PALM_run/operational_forecast`, passed as `--palm-root` to `dusty.cli`), `ICON_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/ICON_run/operational_forecast`, passed as `--icon-root` to `dusty.cli`), and `RN_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/WRF_run/operational_forecast_rn`, passed as `--rn-root` to `dusty.cli`), and stamps `?v=<UTC_TIMESTAMP>` cache-busting query strings onto `css/styles.css` and `js/*.js` module imports:
+Automatically invoked by `/home/osipovs/Models/operational-forecasting/scripts/run_portal_postproc.sh` at the end of every forecast simulation (or run standalone) to deploy new cycles to the root portal and prune cycles older than 5 days. `deploy_to_portal.sh` automatically discovers `PALM_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/PALM_run/operational_forecast`, passed as `--palm-root` to `dusty.cli`), `ICON_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/ICON_run/operational_forecast`, passed as `--icon-root` to `dusty.cli`), `RN_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/WRF_run/operational_forecast_rn`, passed as `--rn-root` to `dusty.cli`), and `ROMS_RUN_ROOT` (default `${WORK_DIR:-/scratch/sims}/ROMS_run/operational_forecast`, passed as `--roms-root` to `dusty.cli`), and stamps `?v=<UTC_TIMESTAMP>` cache-busting query strings onto `css/styles.css` and `js/*.js` module imports:
 
 ```bash
 ./scripts/deploy_to_portal.sh \
@@ -124,7 +127,7 @@ When served via [`serve_portal.py`](file:///home/osipovs/Models/operational-fore
 
 ## Variable Registry & Extension
 
-All variables are defined centrally in `src/dusty/registry.py`, grouped across six UI categories in `web/js/app.js` (`☢ Radionuclide`, `Particulates & Dust`, `Trace Gases`, `GHGs`, `Meteorology`, `Solar Energy`). Model-agnostic converters (`convert_co2_ppm`, `convert_ch4_ppbv`, `convert_sconc_dust`, etc.) automatically normalize `kg/kg`, `ppmv`, `mol/mol`, `kg/m³`, or `K` inputs. To add a new diagnostic (e.g., Sea Salt concentration):
+All variables are defined centrally in `src/dusty/registry.py`, grouped across UI categories in `web/js/app.js` (`☢ Radionuclide`, `Particulates & Dust`, `Trace Gases`, `GHGs`, `Ocean`, `Meteorology`, `Solar Energy`). Ocean variables (`ocean_sst`, `ocean_sss`, `ocean_ssh`, `ocean_current`) auto-discover nested `roms_*.nc` domains and switch at `min_auto_zoom = 7.8` (`exit = 7.3`) from the `1 km` Arabian Gulf & Oman parent onto the `250 m` Qatar Peninsula nest. Model-agnostic converters (`convert_co2_ppm`, `convert_ch4_ppbv`, `convert_sconc_dust`, etc.) automatically normalize `kg/kg`, `ppmv`, `mol/mol`, `kg/m³`, or `K` inputs. To add a new diagnostic (e.g., Sea Salt concentration):
 
 ```python
 DEFAULT_REGISTRY["sconc_seasalt"] = VariableConfig(
@@ -167,7 +170,7 @@ DEFAULT_REGISTRY["sconc_seasalt"] = VariableConfig(
 
 ## Verification & Testing
 
-Dusty Earth includes an automated end-to-end 5-test verification suite (`test_dusty_export.py`) covering regular NetCDF + HTTP serving, multi-domain WRF + PALM + Uint16 + 3D morphology, ICON-ART 5 km/2.5 km co-registration, Test 4 radionuclide `--rn-root` discovery (`t > 0` NaN probe, `default_model` preservation, `log_scale` metadata, and `float32` encoding), and Test 5 incremental `.bin` timestep cache reuse across multi-segment exports:
+Dusty Earth includes an automated end-to-end 6-test verification suite (`test_dusty_export.py`) covering regular NetCDF + HTTP serving, multi-domain WRF + PALM + Uint16 + 3D morphology, ICON-ART 5 km/2.5 km co-registration, Test 4 radionuclide `--rn-root` discovery (`t > 0` NaN probe, `default_model` preservation, `log_scale` metadata, and `float32` encoding), Test 5 incremental `.bin` timestep cache reuse across multi-segment exports, and Test 6 nested multi-domain ROMS (`1 km -> 250 m`, `7.8/7.3` auto-zoom):
 
 ```bash
 PYTHONPATH=src python tests/test_dusty_export.py

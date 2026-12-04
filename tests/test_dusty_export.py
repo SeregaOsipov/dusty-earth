@@ -604,6 +604,57 @@ def test_incremental_bin_cache_reuse() -> None:
         print("  -> Test 5 PASSED.")
 
 
+def test_roms_nested_multidomain_auto_zoom() -> None:
+    import xarray as xr
+
+    with tempfile.TemporaryDirectory(prefix="dusty_roms_nest_") as tmpdir:
+        tmp = Path(tmpdir)
+        in_dir = tmp / "roms_out"
+        in_dir.mkdir(parents=True)
+        t_vals = np.array([0.0, 600.0], dtype=np.float64)
+
+        for fname, lats, lons, sst_val in (
+            (
+                "roms_arabian_gulf_1km_20261205.nc",
+                np.arange(22.4, 24.4, 0.01, dtype=np.float64),
+                np.arange(50.0, 52.0, 0.01, dtype=np.float64),
+                25.0,
+            ),
+            (
+                "roms_qatar_250m_20261205.nc",
+                np.arange(24.8, 25.0, 0.0025, dtype=np.float64),
+                np.arange(51.4, 51.6, 0.0025, dtype=np.float64),
+                26.0,
+            ),
+        ):
+            shape = (2, len(lats), len(lons))
+            ds = xr.Dataset(
+                {
+                    "ocean_sst": (("time", "lat", "lon"), np.full(shape, sst_val, dtype=np.float32), {"units": "degree_Celsius"}),
+                    "ocean_sss": (("time", "lat", "lon"), np.full(shape, 40.0, dtype=np.float32), {"units": "PSU"}),
+                    "ocean_ssh": (("time", "lat", "lon"), np.full(shape, 0.1, dtype=np.float32), {"units": "meter"}),
+                    "u_sur_eastward": (("time", "lat", "lon"), np.full(shape, 0.2, dtype=np.float32), {"units": "m s-1"}),
+                    "v_sur_northward": (("time", "lat", "lon"), np.full(shape, -0.1, dtype=np.float32), {"units": "m s-1"}),
+                },
+                coords={
+                    "time": ("time", t_vals, {"units": "seconds since 2026-12-05 00:00:00", "calendar": "standard"}),
+                    "lat": ("lat", lats, {"units": "degrees_north"}),
+                    "lon": ("lon", lons, {"units": "degrees_east"}),
+                },
+            )
+            ds.to_netcdf(in_dir / fname)
+
+        web_out = tmp / "portal"
+        mpath = export_forecast(input_path=in_dir, output_dir=web_out, cycle_str="20261205_00", workers=2)
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        models = m["cycles"][0]["models"]
+        assert [mod["id"] for mod in models] == ["roms_arabian_gulf_1km", "roms_qatar_250m"]
+        assert abs(models[0]["min_auto_zoom"] - 0.0) < 1e-6
+        assert abs(models[1]["min_auto_zoom"] - 7.8) < 1e-6
+        assert abs(models[1]["exit_auto_zoom"] - 7.3) < 1e-6
+        print("  -> Test 6 (ROMS multi-domain) PASSED.")
+
+
 def run_verification_test() -> None:
     print("======================================================================")
     print(" Running Dusty Earth Multi-Model Verification Suite")
@@ -613,6 +664,7 @@ def run_verification_test() -> None:
     test_icon_art_co_registration()
     test_radionuclide_co_registration_and_defaults()
     test_incremental_bin_cache_reuse()
+    test_roms_nested_multidomain_auto_zoom()
     print("======================================================================")
     print(" ALL VERIFICATION CHECKS PASSED (100% OK)")
     print("======================================================================")
