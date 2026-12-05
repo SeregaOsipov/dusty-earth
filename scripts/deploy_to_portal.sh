@@ -134,7 +134,7 @@ fi
 # 4. Execute dusty-export Binary Grid Pipeline
 echo "[Dusty Earth] Exporting binary Float32/Uint16 grids from ${INPUT_DIR}..."
 export PYTHONPATH="${REPO_DIR}/src:${PYTHONPATH:-}"
-CMD=("${PYTHON_BIN}" -m dusty.cli -i "${INPUT_DIR}" -o "${OUTPUT_DIR}" -w "${WORKERS}")
+CMD=("${PYTHON_BIN}" -m dusty.cli -i "${INPUT_DIR}" -o "${OUTPUT_DIR}" -w "${WORKERS}" --merge-models)
 if [ -n "${CYCLE}" ]; then
     CMD+=(-c "${CYCLE}")
 fi
