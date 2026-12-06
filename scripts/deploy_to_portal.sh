@@ -17,7 +17,7 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Default Configuration
 CYCLE=""
 INPUT_DIR=""
-OUTPUT_DIR="/scratch/sims/WRF_run/operational_forecast/portal_web"
+OUTPUT_DIR="/scratch/operational_forecast/portal_web"
 RN_RUN_ROOT="${RN_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/WRF_run/operational_forecast_rn}"
 OIL_RUN_ROOT="${OIL_RUN_ROOT:-${WORK_DIR:-/scratch/sims}/OIL_run/operational_forecast}"
 WORKERS=16
