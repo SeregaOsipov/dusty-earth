@@ -19,7 +19,10 @@ class DustyApp {
     this.activeModel = null;
     this.activeVariable = null;
     this.autoModelMode = false;
-    this.tourScope = "standard"; // "standard" | "radionuclide" | null
+    this.tourScope = "standard"; // "standard" | "radionuclide" | "oil_spill" | null
+    this.tourIdleTimeoutSec = 120; // Auto-resume tour after 2 minutes of inactivity (0 = disabled)
+    this._homeTourScope = "standard";
+    this._homeVarId = null;
     this.isModelCatalogOpen = false;
     this._modelGroups = [];
     this._renderedBarModelId = null;
@@ -31,6 +34,10 @@ class DustyApp {
     this._tourPlayTimer = null;
     this._tourBannerTimer = null;
     this._tourBannerHideTimer = null;
+    this._idleTourTimer = null;
+    this._pendingIdleTourResume = false;
+    this._lastIdleResetMs = 0;
+    this._lastPointerPos = null;
     this._preloadedNextTourKey = null;
     this._preferredAtmoVarId = null;
     this._preferredRnVarId = "rn_i131_sfc";
@@ -118,6 +125,7 @@ class DustyApp {
       settingTourBtn: document.getElementById("btn-setting-tour"),
       settingRnTourBtn: document.getElementById("btn-setting-rn-tour"),
       settingOilTourBtn: document.getElementById("btn-setting-oil-tour"),
+      settingTourIdleSelect: document.getElementById("setting-tour-idle-timeout"),
       particleCountSlider: document.getElementById("setting-particle-count"),
       particleCountVal: document.getElementById("setting-particle-count-val"),
       particleSpeedSlider: document.getElementById("setting-particle-speed"),
@@ -311,17 +319,30 @@ class DustyApp {
       const urlModelId = params.get("model");
       const urlVarId = params.get("var");
       const urlTourParam = (params.get("tour") || "").trim().toLowerCase();
+      const urlTourDisabled = ["0", "false", "off", "none"].includes(urlTourParam);
 
       if (urlVarId) {
         this._preferredAtmoVarId = urlVarId;
       }
+      this._homeVarId = urlVarId || null;
 
       let initialTourScope = "standard";
-      if (urlModelId || ["0", "false", "off", "none"].includes(urlTourParam)) {
+      if (urlModelId || urlTourDisabled) {
         initialTourScope = null;
       } else if (["rn", "radionuclide"].includes(urlTourParam)) {
         initialTourScope = "radionuclide";
+      } else if (["oil", "oil_spill", "openoil"].includes(urlTourParam)) {
+        initialTourScope = "oil_spill";
       }
+
+      this._homeTourScope = ["rn", "radionuclide"].includes(urlTourParam)
+        ? "radionuclide"
+        : ["oil", "oil_spill", "openoil"].includes(urlTourParam)
+        ? "oil_spill"
+        : "standard";
+
+      const initialIdleSec = this._parseTourIdleTimeoutParam(params, urlTourDisabled);
+      this.setTourIdleTimeout(initialIdleSec, { scheduleNow: false });
 
       this._urlPinnedCycleId =
         urlCycleId && cycles.some((c) => c.id === urlCycleId) ? urlCycleId : null;
@@ -652,6 +673,7 @@ class DustyApp {
       this.autoModelMode = false;
       if (this.timeline) this.timeline.setTourMode(false);
       this.selectModel(explicitModel.id, { fromAuto: false, fitView: !preserveView, preferredVarId });
+      this._scheduleIdleTourResume({ preserveExisting: true });
       return;
     }
 
@@ -672,6 +694,7 @@ class DustyApp {
     if (this.timeline) this.timeline.setTourMode(false);
     const startModel = cycle.models.find((m) => m.id === cycle.default_model) || cycle.models[0];
     this.selectModel(startModel.id, { fromAuto: true, fitView: !preserveView, preferredVarId });
+    this._scheduleIdleTourResume({ preserveExisting: true });
   }
 
   _getTourPlaylist(scope = "standard") {
@@ -736,6 +759,10 @@ class DustyApp {
         this.timeline.play();
       }
     }, 1050);
+
+    if (scope !== this._getResumeTourScope()) {
+      this._scheduleIdleTourResume({ preserveExisting: true });
+    }
     return true;
   }
 
@@ -754,6 +781,191 @@ class DustyApp {
     if (wasActive) {
       console.log(`[Dusty Earth] Presentation tour paused (${reason}).`);
       this._syncModelSelectorUI();
+    }
+    this._scheduleIdleTourResume({ force: true });
+  }
+
+  _parseTourIdleTimeoutParam(params, urlTourDisabled) {
+    const raw = (params.get("tour_timeout") ?? params.get("idle_tour") ?? "").trim().toLowerCase();
+    if (!raw) {
+      return urlTourDisabled ? 0 : 120;
+    }
+    if (["0", "false", "off", "none", "disable", "disabled"].includes(raw)) {
+      return 0;
+    }
+    const m = raw.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|m|min|mins)?$/);
+    if (!m) {
+      return urlTourDisabled ? 0 : 120;
+    }
+    const num = Number(m[1]);
+    if (!Number.isFinite(num) || num <= 0) {
+      return 0;
+    }
+    const unit = m[2] || "s";
+    const sec = unit.startsWith("m") ? Math.round(num * 60) : Math.round(num);
+    return Math.max(1, sec);
+  }
+
+  _formatIdleTimeoutLabel(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return "Off";
+    if (sec >= 60 && sec % 60 === 0) return `${sec / 60} min`;
+    return `${sec} sec`;
+  }
+
+  _syncTourIdleUI() {
+    const sec = this.tourIdleTimeoutSec;
+    const select = this.dom.settingTourIdleSelect;
+    if (select) {
+      const valStr = String(sec);
+      const hasOption = Array.from(select.options).some((opt) => opt.value === valStr);
+      if (!hasOption) {
+        const opt = document.createElement("option");
+        opt.value = valStr;
+        opt.textContent = this._formatIdleTimeoutLabel(sec);
+        const insertBefore = Array.from(select.options).find((o) => Number(o.value) > sec);
+        if (insertBefore) {
+          select.insertBefore(opt, insertBefore);
+        } else {
+          select.appendChild(opt);
+        }
+      }
+      select.value = valStr;
+    }
+    if (this.dom.modelTourBtn) {
+      this.dom.modelTourBtn.title =
+        sec > 0
+          ? `Presentation Tour (P) · Auto-resumes after ${this._formatIdleTimeoutLabel(sec)} idle`
+          : "Presentation Tour (P)";
+    }
+  }
+
+  setTourIdleTimeout(seconds, { scheduleNow = true } = {}) {
+    const parsed = Number(seconds);
+    this.tourIdleTimeoutSec = Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.round(parsed)) : 0;
+    this._syncTourIdleUI();
+    if (this.tourIdleTimeoutSec <= 0) {
+      this._clearIdleTourTimer();
+      this._pendingIdleTourResume = false;
+    } else if (scheduleNow) {
+      this._scheduleIdleTourResume({ force: true });
+    }
+  }
+
+  _clearIdleTourTimer() {
+    if (this._idleTourTimer) {
+      clearTimeout(this._idleTourTimer);
+      this._idleTourTimer = null;
+    }
+  }
+
+  _getResumeTourScope() {
+    const preferred = this._homeTourScope || "standard";
+    if (this._getTourPlaylist(preferred).length > 0) {
+      return preferred;
+    }
+    for (const cand of ["standard", "radionuclide", "oil_spill"]) {
+      if (this._getTourPlaylist(cand).length > 0) {
+        return cand;
+      }
+    }
+    return null;
+  }
+
+  _scheduleIdleTourResume({ force = false, preserveExisting = false } = {}) {
+    if (this.tourIdleTimeoutSec <= 0) return;
+    if (preserveExisting && this._idleTourTimer) return;
+    const now = performance.now();
+    if (!force && this._idleTourTimer && now - this._lastIdleResetMs < 500) {
+      return;
+    }
+    this._lastIdleResetMs = now;
+    this._pendingIdleTourResume = false;
+    this._clearIdleTourTimer();
+    this._idleTourTimer = setTimeout(() => {
+      this._onIdleTourTimeout();
+    }, this.tourIdleTimeoutSec * 1000);
+  }
+
+  _recordUserActivity(force = false) {
+    if (this.tourIdleTimeoutSec <= 0) return;
+    this._scheduleIdleTourResume({ force });
+  }
+
+  _cleanupTransientUIForTour() {
+    this.closeModelInfoModal();
+    if (this.dom.settingsPanel) {
+      this.dom.settingsPanel.classList.remove("open");
+    }
+    this.closeModelCatalog();
+    this._closeRnSitesPopover();
+    this._closeOilSitesPopover();
+    if (this.timeline && typeof this.timeline.closeSpeedPopover === "function") {
+      this.timeline.closeSpeedPopover();
+    }
+    if (this.buildingsLayer && typeof this.buildingsLayer.closePopup === "function") {
+      this.buildingsLayer.closePopup();
+    }
+    if (this.probe && typeof this.probe.unpin === "function") {
+      this.probe.unpin();
+    }
+    this._clearDomainPreview();
+  }
+
+  _onIdleTourTimeout() {
+    this._idleTourTimer = null;
+    if (this.tourIdleTimeoutSec <= 0 || !this.manifest || !this.activeCycle) {
+      return;
+    }
+    if (document.visibilityState === "hidden") {
+      this._pendingIdleTourResume = true;
+      return;
+    }
+    this._pendingIdleTourResume = false;
+    this._cleanupTransientUIForTour();
+
+    const targetScope = this._getResumeTourScope();
+    if (!targetScope) return;
+
+    const needsCycleRestore =
+      !this._urlPinnedCycleId &&
+      Boolean(this._latestCycleId) &&
+      Boolean(this.activeCycle) &&
+      this.activeCycle.id !== this._latestCycleId;
+
+    if (this.tourScope === targetScope && !needsCycleRestore) {
+      if (this.timeline) {
+        this.timeline.userPinnedSpeed = false;
+        if (this.activeModel) {
+          this.timeline.setAutoDefaultSpeed(this._getDefaultSpeedForModel(this.activeModel));
+        }
+        if (!this.timeline.isPlaying && !this._tourPlayTimer) {
+          this.timeline.play();
+        }
+      }
+      return;
+    }
+
+    console.info(
+      `[Dusty Earth] Idle timeout (${this.tourIdleTimeoutSec}s) reached — auto-resuming ${targetScope} tour.`
+    );
+    if (this.timeline) {
+      this.timeline.userPinnedSpeed = false;
+    }
+    this._preferredAtmoVarId = this._homeVarId;
+    this._preferredRnVarId = "rn_i131_sfc";
+    this._preferredOilVarId = "oil_thickness_um";
+    this.activeVariable = null;
+
+    if (needsCycleRestore) {
+      this.selectCycle(this._latestCycleId, {
+        preferredVarId: this._homeVarId,
+        tourScope: targetScope,
+      });
+    } else {
+      this.enableTourMode(targetScope, {
+        restartFromFirst: false,
+        preferredVarId: this._homeVarId,
+      });
     }
   }
 
@@ -1084,10 +1296,8 @@ class DustyApp {
       this.closeModelCatalog();
     }
     this._syncModelSelectorUI();
-    const needsFit =
-      !this._isModelVisibleInViewport(model) ||
-      this._getModelViewportFraction(model) < 0.05;
-    this.selectModel(model.id, { fromAuto: false, fitView: needsFit });
+    const { needsFit, fitDurationMs } = this._evaluateModelFitForUI(model);
+    this.selectModel(model.id, { fromAuto: false, fitView: needsFit, fitDurationMs });
   }
 
   _createModelChipButton(_group, m, { closeCatalog = false } = {}) {
@@ -1424,7 +1634,7 @@ class DustyApp {
     const wasSameModel = this.activeModel && this.activeModel.id === model.id;
 
     if (!wasSameModel && this.activeModel) {
-      this.scalarLayer.beginModelTransition(fromTour ? 480 : 200);
+      this.scalarLayer.beginModelTransition(fromTour ? 480 : fitView ? 340 : 200);
     }
 
     this._queuedPlayTimestep = null;
@@ -1457,9 +1667,7 @@ class DustyApp {
       const camExtra =
         isMicro && this.showBuildings3D
           ? { pitch: 50, bearing: -15, duration: fitDurationMs, essential: true }
-          : this._autoTilted || fromTour
-          ? { pitch: 0, bearing: 0, duration: fitDurationMs, essential: true }
-          : { duration: fitDurationMs, essential: true };
+          : { pitch: 0, bearing: 0, duration: fitDurationMs, essential: true };
       this._fitBoundsSafe(model.grid, camExtra);
       this._autoTilted = isMicro && this.showBuildings3D;
     } else if (map) {
@@ -1549,6 +1757,72 @@ class DustyApp {
     const oH = Math.max(0, Math.min(b.getNorth(), g.lat_max) - Math.max(b.getSouth(), g.lat_min));
     if (oW <= 0 || oH <= 0 || vW <= 0 || vH <= 0) return 0.0;
     return (oW * oH) / (vW * vH);
+  }
+
+  _getViewportDomainFraction(model) {
+    if (!model || !model.grid || !this.mapEngine.map) return 1.0;
+    const b = this.mapEngine.map.getBounds();
+    if (!b) return 1.0;
+    const g = model.grid;
+    const gW = g.lon_max - g.lon_min;
+    const gH = g.lat_max - g.lat_min;
+    if (gW <= 0 || gH <= 0) return 1.0;
+    const oW = Math.max(0, Math.min(b.getEast(), g.lon_max) - Math.max(b.getWest(), g.lon_min));
+    const oH = Math.max(0, Math.min(b.getNorth(), g.lat_max) - Math.max(b.getSouth(), g.lat_min));
+    if (oW <= 0 || oH <= 0) return 0.0;
+    return Math.min(1.0, (oW * oH) / (gW * gH));
+  }
+
+  _evaluateModelFitForUI(model) {
+    const map = this.mapEngine && this.mapEngine.map;
+    const g = model && model.grid;
+    if (!map || !g) {
+      return { needsFit: false, fitDurationMs: 1000 };
+    }
+
+    const isMicro = Number(model.resolution_m) <= 250;
+    const targetBearing = isMicro && this.showBuildings3D ? -15 : 0;
+
+    if (typeof map.cameraForBounds === "function") {
+      const targetCam = map.cameraForBounds(
+        [
+          [g.lon_min, g.lat_min],
+          [g.lon_max, g.lat_max],
+        ],
+        { padding: 45, bearing: targetBearing }
+      );
+      if (targetCam && Number.isFinite(targetCam.zoom) && targetCam.center) {
+        const currentZoom = map.getZoom();
+        const zoomDelta = Math.abs(currentZoom - targetCam.zoom);
+        const fitDurationMs = Math.round(Math.min(1450, Math.max(950, 850 + zoomDelta * 65)));
+
+        if (zoomDelta > 0.65) {
+          return { needsFit: true, fitDurationMs };
+        }
+
+        const currentCenter = map.getCenter();
+        const gW = Math.max(1e-6, g.lon_max - g.lon_min);
+        const gH = Math.max(1e-6, g.lat_max - g.lat_min);
+        const tLng = typeof targetCam.center.lng === "number" ? targetCam.center.lng : targetCam.center[0];
+        const tLat = typeof targetCam.center.lat === "number" ? targetCam.center.lat : targetCam.center[1];
+        if (
+          currentCenter &&
+          Number.isFinite(tLng) &&
+          Number.isFinite(tLat) &&
+          (Math.abs(currentCenter.lng - tLng) / gW > 0.35 || Math.abs(currentCenter.lat - tLat) / gH > 0.35)
+        ) {
+          return { needsFit: true, fitDurationMs };
+        }
+
+        return { needsFit: false, fitDurationMs };
+      }
+    }
+
+    const needsFit =
+      !this._isModelVisibleInViewport(model) ||
+      this._getModelViewportFraction(model) < 0.15 ||
+      this._getViewportDomainFraction(model) < 0.55;
+    return { needsFit, fitDurationMs: 1000 };
   }
 
   _formatGridSpacing(dxM) {
@@ -2711,6 +2985,43 @@ class DustyApp {
         }
       });
     }
+
+    if (this.dom.settingTourIdleSelect) {
+      this.dom.settingTourIdleSelect.addEventListener("change", (e) => {
+        this.setTourIdleTimeout(Number(e.target.value));
+      });
+    }
+
+    ["pointerdown", "keydown", "touchstart", "click"].forEach((evtName) => {
+      window.addEventListener(evtName, () => this._recordUserActivity(true), { capture: true, passive: true });
+    });
+    ["input", "change"].forEach((evtName) => {
+      document.addEventListener(evtName, () => this._recordUserActivity(true), { capture: true, passive: true });
+    });
+    ["wheel", "touchmove"].forEach((evtName) => {
+      window.addEventListener(evtName, () => this._recordUserActivity(false), { capture: true, passive: true });
+    });
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!this._lastPointerPos) {
+          this._lastPointerPos = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        const dx = e.clientX - this._lastPointerPos.x;
+        const dy = e.clientY - this._lastPointerPos.y;
+        if (Math.hypot(dx, dy) >= 4) {
+          this._lastPointerPos = { x: e.clientX, y: e.clientY };
+          this._recordUserActivity(false);
+        }
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && this._pendingIdleTourResume) {
+        this._onIdleTourTimeout();
+      }
+    });
 
     this.dom.particleCountSlider.addEventListener("input", (e) => {
       const val = Number(e.target.value);

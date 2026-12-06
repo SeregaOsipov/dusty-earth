@@ -327,4 +327,9 @@ export class WeatherProbe {
       this.el.classList.remove("visible");
     }
   }
+
+  unpin() {
+    this.pinned = false;
+    this.el.classList.remove("pinned", "visible");
+  }
 }

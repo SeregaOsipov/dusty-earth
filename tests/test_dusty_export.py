@@ -304,11 +304,14 @@ def test_single_model_and_http_serving() -> None:
         index_html = (web_out / "index.html").read_text(encoding="utf-8")
         assert "js/app.js?v=" in index_html and "css/styles.css?v=" in index_html
         assert 'id="domain-preview-card"' in index_html and 'id="domain-preview-overlay"' in index_html
+        assert 'id="setting-tour-idle-timeout"' in index_html
         assert "omer-abedrabboh" in index_html and "rajeswari-jayarajan-roshini" in index_html
         assert "dusty.earth" not in index_html and ">Cycle<" not in index_html
         app_js = (web_out / "js" / "app.js").read_text(encoding="utf-8")
         assert "_groupModelsByFamily" in app_js and "setPreviewDomains" in app_js
         assert "_checkForManifestUpdate" in app_js and "_formatCycleLabel" in app_js
+        assert "setTourIdleTimeout" in app_js and "_onIdleTourTimeout" in app_js
+        assert "_evaluateModelFitForUI" in app_js
         assert "./scalar-layer.js?v=" in app_js
 
         handler = http.server.SimpleHTTPRequestHandler
