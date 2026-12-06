@@ -1459,6 +1459,41 @@ def format_cycle_label(cycle_dt: datetime) -> str:
     return cycle_dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _load_starred_cycles_map(output_dir: Path) -> Dict[str, str]:
+    """Load starred cycle IDs -> note from STATE_DIR/starred_cycles.json and .starred markers."""
+    starred: Dict[str, str] = {}
+    candidates = []
+    env_state = os.environ.get("STATE_DIR", "").strip()
+    if env_state:
+        candidates.append(Path(env_state) / "starred_cycles.json")
+    candidates.append(output_dir.parent / "state" / "starred_cycles.json")
+    candidates.append(Path("/scratch/operational_forecast/state/starred_cycles.json"))
+
+    for reg in candidates:
+        if not reg.is_file():
+            continue
+        try:
+            raw = json.loads(reg.read_text(encoding="utf-8"))
+            items = raw.get("cycles", raw) if isinstance(raw, dict) else {}
+            if isinstance(items, dict):
+                for cid, meta in items.items():
+                    note = str(meta.get("note") or "") if isinstance(meta, dict) else (str(meta) if isinstance(meta, str) else "")
+                    starred[str(cid)] = note
+            break
+        except (OSError, ValueError):
+            continue
+
+    cycles_dir = output_dir / "cycles"
+    if cycles_dir.is_dir():
+        for cpath in cycles_dir.iterdir():
+            if cpath.is_dir() and (cpath / ".starred").is_file() and cpath.name not in starred:
+                try:
+                    starred[cpath.name] = (cpath / ".starred").read_text(encoding="utf-8").strip()
+                except OSError:
+                    starred[cpath.name] = ""
+    return starred
+
+
 def write_manifest_meta(output_dir: Path, manifest_payload: Dict[str, Any]) -> Path:
     """Atomically write lightweight (~200B) manifest_meta.json for zero-overhead frontend polling."""
     meta_payload = {
@@ -1470,6 +1505,7 @@ def write_manifest_meta(output_dir: Path, manifest_payload: Dict[str, Any]) -> P
                 "export_id": c.get("export_id", ""),
                 "exported_at": c.get("exported_at", ""),
                 "model_count": len(c.get("models") or []),
+                "starred": bool(c.get("starred", False)),
             }
             for c in (manifest_payload.get("cycles") or [])
         ],
@@ -1494,6 +1530,7 @@ def update_manifest(
     """Atomically writes or updates manifest.json in output_dir (schema v2 with v1 compatibility)."""
     manifest_file = output_dir / "manifest.json"
     existing_cycles: Dict[str, Any] = {}
+    starred_map = _load_starred_cycles_map(output_dir)
 
     if manifest_file.exists():
         try:
@@ -1504,6 +1541,8 @@ def update_manifest(
                     if cid and (output_dir / "cycles" / cid).exists():
                         _, parsed_dt = parse_cycle_id(cid)
                         c["label"] = format_cycle_label(parsed_dt)
+                        c["starred"] = cid in starred_map
+                        c["star_note"] = starred_map.get(cid, "")
                         existing_cycles[cid] = c
         except Exception as e:
             print(f"[Dusty Earth] Notice: Rebuilding manifest.json ({e})")
@@ -1534,6 +1573,8 @@ def update_manifest(
         "init_time": cycle_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "exported_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "export_id": export_id,
+        "starred": cycle_id in starred_map,
+        "star_note": starred_map.get(cycle_id, ""),
         "default_model": primary_model["id"],
         "models": models,
         # Top-level v1 compatibility mirrors primary (coarsest) model

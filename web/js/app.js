@@ -388,14 +388,16 @@ class DustyApp {
 
   _formatCycleLabel(cycle, allCycles = []) {
     const { date, time } = this._extractCycleDateParts(cycle);
-    if (!date) return String((cycle && (cycle.label || cycle.id)) || "");
-    const sameDateCount = (allCycles || []).filter(
-      (c) => this._extractCycleDateParts(c).date === date
-    ).length;
-    if (sameDateCount > 1 || (time && time !== "00:00")) {
-      return `${date} ${time}`.trim();
+    let baseLabel = "";
+    if (!date) {
+      baseLabel = String((cycle && (cycle.label || cycle.id)) || "");
+    } else {
+      const sameDateCount = (allCycles || []).filter(
+        (c) => this._extractCycleDateParts(c).date === date
+      ).length;
+      baseLabel = sameDateCount > 1 || (time && time !== "00:00") ? `${date} ${time}`.trim() : date;
     }
-    return date;
+    return cycle && cycle.starred ? `★ ${baseLabel}` : baseLabel;
   }
 
   _computeManifestSignature(payload) {
@@ -408,7 +410,8 @@ class DustyApp {
           : Array.isArray(c.models)
           ? c.models.length
           : 0;
-      return `${c.id || ""}:${c.export_id || ""}:${c.exported_at || ""}:${mCount}`;
+      const starFlag = c.starred ? "1" : "0";
+      return `${c.id || ""}:${c.export_id || ""}:${c.exported_at || ""}:${mCount}:${starFlag}`;
     });
     return `${def}::${parts.join("|")}`;
   }

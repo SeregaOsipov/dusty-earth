@@ -163,30 +163,45 @@ fi
 
 "${CMD[@]}"
 
-# 5. Prune Old Rendered Cycles (Keep newest RETENTION_DAYS cycles)
+# 5. Prune Old Rendered Cycles (Keep newest RETENTION_DAYS non-starred cycles + all starred cycles)
 if [ -d "${OUTPUT_DIR}/cycles" ] && [ "${RETENTION_DAYS}" -gt 0 ]; then
-    mapfile -t ALL_CYCLES < <(find "${OUTPUT_DIR}/cycles" -mindepth 1 -maxdepth 1 -type d -printf "%f\n" | sort -r)
-    TOTAL_CYCLES="${#ALL_CYCLES[@]}"
-    if [ "${TOTAL_CYCLES}" -gt "${RETENTION_DAYS}" ]; then
-        echo "[Dusty Earth Retention] Pruning $(( TOTAL_CYCLES - RETENTION_DAYS )) expired cycle(s)..."
-        for (( i=RETENTION_DAYS; i<TOTAL_CYCLES; i++ )); do
-            OLD_CYCLE="${ALL_CYCLES[$i]}"
-            echo "  -> Removing expired cycle: ${OUTPUT_DIR}/cycles/${OLD_CYCLE}"
-            rm -rf "${OUTPUT_DIR}/cycles/${OLD_CYCLE}"
-        done
-
-        # Clean manifest.json atomically
-    fi
-    "${PYTHON_BIN}" - "${OUTPUT_DIR}/manifest.json" "${OUTPUT_DIR}/cycles" << 'PYEOF'
-import json, sys
+    "${PYTHON_BIN}" - "${OUTPUT_DIR}/manifest.json" "${OUTPUT_DIR}/cycles" "${RETENTION_DAYS}" "${STATE_DIR:-}" << 'PYEOF'
+import json
+import os
+import shutil
+import sys
 from pathlib import Path
-from dusty.exporter import write_manifest_meta
+from dusty.exporter import write_manifest_meta, _load_starred_cycles_map
+
 mpath = Path(sys.argv[1])
 cdir = Path(sys.argv[2])
+keep_newest = int(sys.argv[3])
+state_arg = sys.argv[4].strip()
+
+if state_arg and not os.environ.get("STATE_DIR"):
+    os.environ["STATE_DIR"] = state_arg
+
+starred_map = _load_starred_cycles_map(cdir.parent)
+all_cycles = sorted([p.name for p in cdir.iterdir() if p.is_dir()], reverse=True)
+non_starred = [cid for cid in all_cycles if cid not in starred_map]
+to_prune = non_starred[keep_newest:]
+if to_prune:
+    print(f"[Dusty Earth Retention] Pruning {len(to_prune)} expired non-starred cycle(s) (preserving {len(starred_map)} starred)...")
+    for old_cid in to_prune:
+        victim = cdir / old_cid
+        print(f"  -> Removing expired cycle: {victim}")
+        shutil.rmtree(victim, ignore_errors=True)
+
 if mpath.exists():
     with open(mpath, "r", encoding="utf-8") as f:
         data = json.load(f)
-    kept = [c for c in data.get("cycles", []) if (cdir / c.get("id", "")).exists()]
+    kept = []
+    for c in data.get("cycles", []):
+        cid = c.get("id", "")
+        if cid and (cdir / cid).exists():
+            c["starred"] = cid in starred_map
+            c["star_note"] = starred_map.get(cid, "")
+            kept.append(c)
     data["cycles"] = kept
     data["default_cycle"] = kept[0]["id"] if kept else None
     tmp = mpath.with_suffix(".json.tmp")
