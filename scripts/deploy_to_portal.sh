@@ -203,7 +203,14 @@ if mpath.exists():
             c["star_note"] = starred_map.get(cid, "")
             kept.append(c)
     data["cycles"] = kept
-    data["default_cycle"] = kept[0]["id"] if kept else None
+    data["default_cycle"] = next(
+        (
+            c["id"]
+            for c in kept
+            if any(m.get("model_family") in ("wrf", "icon") for m in c.get("models", []))
+        ),
+        kept[0]["id"] if kept else None,
+    )
     tmp = mpath.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"))
