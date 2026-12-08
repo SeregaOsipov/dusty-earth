@@ -312,6 +312,7 @@ def test_single_model_and_http_serving() -> None:
         assert "_checkForManifestUpdate" in app_js and "_formatCycleLabel" in app_js
         assert "setTourIdleTimeout" in app_js and "_onIdleTourTimeout" in app_js
         assert "_evaluateModelFitForUI" in app_js
+        assert "_preferredOceanVarId" in app_js and "_getStreamlineField" in app_js
         assert "./scalar-layer.js?v=" in app_js
 
         handler = http.server.SimpleHTTPRequestHandler
@@ -655,6 +656,11 @@ def test_roms_nested_multidomain_auto_zoom() -> None:
         assert abs(models[0]["min_auto_zoom"] - 0.0) < 1e-6
         assert abs(models[1]["min_auto_zoom"] - 7.8) < 1e-6
         assert abs(models[1]["exit_auto_zoom"] - 7.3) < 1e-6
+        assert models[0]["variables"][0]["id"] == "ocean_current"
+        assert models[0]["variables"][0]["is_vector"] is True
+        oc0 = models[0]["timesteps"][0]["files"]["ocean_current"]
+        assert (web_out / oc0["scalar"]).is_file()
+        assert (web_out / oc0["u"]).is_file() and (web_out / oc0["v"]).is_file()
         print("  -> Test 6 (ROMS multi-domain) PASSED.")
 
 

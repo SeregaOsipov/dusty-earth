@@ -26,6 +26,8 @@ export class WindParticles {
 
     this.isRunning = false;
     this.visible = true;
+    this.vectorMode = "wind"; // "wind" | "ocean"
+    this.fieldSpeedScale = 1.0;
     this.animId = null;
 
     this.cache = new Map(); // url -> Float32Array
@@ -82,17 +84,21 @@ export class WindParticles {
     return promise;
   }
 
-  async setWindField(uUrlOrEntry, vUrlOrGridMeta, maybeGridMeta = null) {
+  async setWindField(uUrlOrEntry, vUrlOrGridMeta, maybeGridMeta = null, vectorMode = "wind") {
     let uUrl;
     let vUrl;
     let gridMeta;
     let fileEntry = null;
+    let nextMode = vectorMode === "ocean" ? "ocean" : "wind";
 
     if (typeof uUrlOrEntry === "object" && uUrlOrEntry !== null) {
       fileEntry = uUrlOrEntry;
       uUrl = fileEntry.u;
       vUrl = fileEntry.v;
       gridMeta = vUrlOrGridMeta;
+      if (typeof maybeGridMeta === "string") {
+        nextMode = maybeGridMeta === "ocean" ? "ocean" : "wind";
+      }
     } else {
       uUrl = uUrlOrEntry;
       vUrl = vUrlOrGridMeta;
@@ -100,12 +106,15 @@ export class WindParticles {
     }
 
     const prevMeta = this.gridMeta;
+    const modeChanged = this.vectorMode !== nextMode;
     const domainChanged =
       !prevMeta ||
       prevMeta.nx !== gridMeta.nx ||
       prevMeta.ny !== gridMeta.ny ||
       Math.abs(prevMeta.lon_min - gridMeta.lon_min) > 1e-4;
 
+    this.vectorMode = nextMode;
+    this.fieldSpeedScale = nextMode === "ocean" ? 16.0 : 1.0;
     this.gridMeta = gridMeta;
     const [u, v] = await Promise.all([
       this.loadBuffer(uUrl, fileEntry, "u"),
@@ -114,7 +123,7 @@ export class WindParticles {
     this.uBuffer = u;
     this.vBuffer = v;
 
-    if (domainChanged || !this.particles || this.particles.length !== this.numParticles * 4) {
+    if (domainChanged || modeChanged || !this.particles || this.particles.length !== this.numParticles * 4) {
       this.clear();
       this.initParticles();
     }
@@ -147,7 +156,8 @@ export class WindParticles {
   _pickValidCoord(bounds) {
     const spanLon = bounds.lonMax - bounds.lonMin;
     const spanLat = bounds.latMax - bounds.latMin;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const maxAttempts = this.vectorMode === "ocean" ? 28 : 6;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const lon = bounds.lonMin + Math.random() * spanLon;
       const lat = bounds.latMin + Math.random() * spanLat;
       if (!this.uBuffer || this.sampleVector(lon, lat) !== null) {
@@ -288,7 +298,9 @@ export class WindParticles {
     this.ctx.lineWidth = this.lineWidth;
     this.ctx.lineCap = "round";
     this.ctx.beginPath();
-    this.ctx.strokeStyle = "rgba(240, 249, 255, 0.72)";
+    this.ctx.strokeStyle =
+      this.vectorMode === "ocean" ? "rgba(224, 247, 255, 0.82)" : "rgba(240, 249, 255, 0.72)";
+    const effSpeed = this.particleSpeed * this.fieldSpeedScale * zoomScale;
 
     for (let i = 0; i < this.numParticles; i++) {
       const offset = i * 4;
@@ -312,8 +324,8 @@ export class WindParticles {
       const [u, v] = vec;
       const cosLat = Math.cos((lat * Math.PI) / 180.0) || 1.0;
 
-      const dLon = (u * this.particleSpeed * zoomScale) / cosLat;
-      const dLat = v * this.particleSpeed * zoomScale;
+      const dLon = (u * effSpeed) / cosLat;
+      const dLat = v * effSpeed;
 
       const nextLon = lon + dLon;
       const nextLat = lat + dLat;

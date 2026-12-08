@@ -42,6 +42,7 @@ class DustyApp {
     this._preferredAtmoVarId = null;
     this._preferredRnVarId = "rn_i131_sfc";
     this._preferredOilVarId = "oil_thickness_um";
+    this._preferredOceanVarId = "ocean_current";
     this._autoTilted = false;
     this._lastBoundsSig = null;
     this._timestepTicket = 0;
@@ -55,6 +56,8 @@ class DustyApp {
     this._lastHeadSignature = null;
     this._manifestPollTimer = null;
     this._manifestPollInFlight = false;
+    this._3dManifest = null;
+    this._urlTour3dDisabled = false;
 
     this.mapEngine = new MapEngine("map");
     this.scalarLayer = null;
@@ -72,6 +75,8 @@ class DustyApp {
 
     this.dom = {
       cycleSelect: document.getElementById("cycle-select"),
+      open3dBtn: document.getElementById("btn-open-3d"),
+      brand3dSep: document.getElementById("brand-3d-sep"),
       modelSelectorWrap: document.querySelector(".model-selector-wrap"),
       modelSelectorBar: document.getElementById("model-selector-bar"),
       modelCatalogPopover: document.getElementById("model-catalog-popover"),
@@ -317,12 +322,23 @@ class DustyApp {
       const params = new URLSearchParams(window.location.search);
       const urlCycleId = params.get("cycle");
       const urlModelId = params.get("model");
-      const urlVarId = params.get("var");
+      const rawUrlVarId = params.get("var");
+      const urlVarId = rawUrlVarId === "ocean_currents" ? "ocean_current" : rawUrlVarId;
       const urlTourParam = (params.get("tour") || "").trim().toLowerCase();
       const urlTourDisabled = ["0", "false", "off", "none"].includes(urlTourParam);
+      const rawTour3d = (params.get("tour_3d") || "").trim().toLowerCase();
+      this._urlTour3dDisabled = ["0", "false", "off", "no"].includes(rawTour3d);
 
       if (urlVarId) {
-        this._preferredAtmoVarId = urlVarId;
+        if (urlVarId.startsWith("ocean_")) {
+          this._preferredOceanVarId = urlVarId;
+        } else if (urlVarId.startsWith("rn_")) {
+          this._preferredRnVarId = urlVarId;
+        } else if (urlVarId.startsWith("oil_")) {
+          this._preferredOilVarId = urlVarId;
+        } else {
+          this._preferredAtmoVarId = urlVarId;
+        }
       }
       this._homeVarId = urlVarId || null;
 
@@ -356,6 +372,7 @@ class DustyApp {
         preferredVarId: urlVarId,
         tourScope: initialTourScope,
       });
+      void this._probe3dManifest();
     } catch (err) {
       console.error("[Dusty Earth] Failed to load manifest.json:", err);
       this.dom.legendTitle.textContent = "Waiting for manifest.json...";
@@ -426,6 +443,71 @@ class DustyApp {
     });
   }
 
+  async _probe3dManifest() {
+    try {
+      const res = await fetch(`3d/manifest.json?_t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const next3d = await res.json();
+      if (next3d && Array.isArray(next3d.cycles)) {
+        this._3dManifest = next3d;
+        this._sync3dLinkUI();
+      }
+    } catch (_err) {
+      // Ignore probe errors if 3D showcase is not published yet
+    }
+  }
+
+  _getReady3dCycleId(preferredCycleId = null) {
+    if (!this._3dManifest || !Array.isArray(this._3dManifest.cycles)) return null;
+    const isReady = (c) =>
+      Boolean(c && (c.ready || (c.presets && Object.values(c.presets).some((p) => p && p.ready))));
+    if (preferredCycleId) {
+      const exact = this._3dManifest.cycles.find((c) => c.id === preferredCycleId && isReady(c));
+      if (exact) return exact.id;
+    }
+    if (this._3dManifest.default_cycle) {
+      const def = this._3dManifest.cycles.find((c) => c.id === this._3dManifest.default_cycle && isReady(c));
+      if (def) return def.id;
+    }
+    const firstReady = this._3dManifest.cycles.find(isReady);
+    return firstReady ? firstReady.id : null;
+  }
+
+  _build3dHref({ fromTour = false, targetCycleId = null } = {}) {
+    const activeCid = this.activeCycle ? this.activeCycle.id : "";
+    const resolved3dCid = targetCycleId || this._getReady3dCycleId(activeCid) || activeCid;
+    const params = new URLSearchParams();
+    if (fromTour) {
+      params.set("from_tour", "1");
+    }
+    if (resolved3dCid) {
+      params.set("cycle", resolved3dCid);
+    }
+    const returnCid = fromTour ? (this._urlPinnedCycleId || "") : activeCid;
+    if (returnCid) {
+      params.set("return_cycle", returnCid);
+    }
+    const curParams = new URLSearchParams(window.location.search);
+    const rawTimeout = curParams.get("tour_timeout") ?? curParams.get("idle_tour");
+    if (rawTimeout && rawTimeout.trim()) {
+      params.set("tour_timeout", rawTimeout.trim());
+    }
+    const qs = params.toString();
+    return qs ? `3d/?${qs}` : "3d/";
+  }
+
+  _sync3dLinkUI() {
+    if (!this.dom.open3dBtn) return;
+    const activeCid = this.activeCycle ? this.activeCycle.id : "";
+    const ready3dCid = this._getReady3dCycleId(activeCid);
+    this.dom.open3dBtn.href = this._build3dHref({ fromTour: false, targetCycleId: ready3dCid });
+    if (ready3dCid && activeCid && ready3dCid !== activeCid) {
+      this.dom.open3dBtn.title = `Open EarthCupola 4K 3D View (${ready3dCid} ★) (3)`;
+    } else {
+      this.dom.open3dBtn.title = "Open EarthCupola 4K 3D Ray-Traced View (3)";
+    }
+  }
+
   _startManifestAutoRefresh() {
     if (this._manifestPollTimer) return;
     this._manifestPollTimer = setInterval(() => {
@@ -445,6 +527,7 @@ class DustyApp {
     if (this._manifestPollInFlight) return;
     if (document.visibilityState === "hidden") return;
     this._manifestPollInFlight = true;
+    void this._probe3dManifest();
     try {
       let shouldFetchManifest = false;
       try {
@@ -651,6 +734,7 @@ class DustyApp {
 
     cycle.models = this._normalizeCycleModels(cycle);
     this.activeCycle = cycle;
+    this._sync3dLinkUI();
     this.activeModel = null;
     this._closeRnSitesPopover();
     this._closeOilSitesPopover();
@@ -957,6 +1041,7 @@ class DustyApp {
     this._preferredAtmoVarId = this._homeVarId;
     this._preferredRnVarId = "rn_i131_sfc";
     this._preferredOilVarId = "oil_thickness_um";
+    this._preferredOceanVarId = "ocean_current";
     this.activeVariable = null;
 
     if (needsCycleRestore) {
@@ -981,6 +1066,13 @@ class DustyApp {
       return;
     }
     const currIdx = this.activeModel ? playlist.findIndex((m) => m.id === this.activeModel.id) : -1;
+    if (scope === "standard" && !this._urlTour3dDisabled && currIdx >= 0 && currIdx === playlist.length - 1) {
+      const target3dCid = this._getReady3dCycleId(this.activeCycle ? this.activeCycle.id : null);
+      if (target3dCid) {
+        window.location.href = this._build3dHref({ fromTour: true, targetCycleId: target3dCid });
+        return;
+      }
+    }
     const nextIdx = currIdx >= 0 ? (currIdx + 1) % playlist.length : 0;
     const nextModel = playlist[nextIdx];
 
@@ -1220,9 +1312,9 @@ class DustyApp {
   }
 
   _getDefaultSpeedForModel(model) {
-    const fam = String((model && model.model_family) || "").toLowerCase();
+    const fam = this._getModelFamilyMeta(model).key;
     const resM = Number(model && model.resolution_m);
-    if (fam === "palm" || (Number.isFinite(resM) && resM > 0 && resM <= 500)) {
+    if (fam === "palm" || (fam !== "roms" && fam !== "oil_spill" && Number.isFinite(resM) && resM > 0 && resM <= 500)) {
       return 1.0;
     }
     return 6.0;
@@ -1569,20 +1661,31 @@ class DustyApp {
     return cat === "oil_spill" || cat === "oil_stakeholder";
   }
 
-  _resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel = false) {
+  _isOceanCategory(cat) {
+    return cat === "ocean";
+  }
+
+  _resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel = false, isOceanModel = false) {
     if (!Array.isArray(vars) || vars.length === 0) return null;
+    const matchesDomainCategory = (cat) => {
+      if (isRnModel) return this._isRnCategory(cat);
+      if (isOilModel) return this._isOilCategory(cat);
+      if (isOceanModel) return this._isOceanCategory(cat);
+      return !this._isRnCategory(cat) && !this._isOilCategory(cat) && !this._isOceanCategory(cat);
+    };
     const desired =
       preferredVarId ||
-      (isRnModel ? this._preferredRnVarId : isOilModel ? this._preferredOilVarId : this._preferredAtmoVarId);
+      (isRnModel
+        ? this._preferredRnVarId
+        : isOilModel
+        ? this._preferredOilVarId
+        : isOceanModel
+        ? this._preferredOceanVarId
+        : this._preferredAtmoVarId);
     if (desired) {
-      const direct = vars.find(
-        (v) =>
-          v.id === desired &&
-          (!isRnModel || this._isRnCategory(v.category)) &&
-          (!isOilModel || this._isOilCategory(v.category))
-      );
+      const direct = vars.find((v) => v.id === desired && matchesDomainCategory(v.category));
       if (direct) return direct;
-      if (!isRnModel && !isOilModel) {
+      if (!isRnModel && !isOilModel && !isOceanModel) {
         const synonymGroups = [
           ["sconc_dust", "pm25", "pm10", "dust_load", "dod550"],
           ["no2", "nox"],
@@ -1597,11 +1700,7 @@ class DustyApp {
         }
       }
     }
-    if (
-      this.activeVariable &&
-      (!isRnModel || this._isRnCategory(this.activeVariable.category)) &&
-      (!isOilModel || this._isOilCategory(this.activeVariable.category))
-    ) {
+    if (this.activeVariable && matchesDomainCategory(this.activeVariable.category)) {
       const currSame = vars.find((v) => v.id === this.activeVariable.id);
       if (currSame) return currSame;
     }
@@ -1609,6 +1708,8 @@ class DustyApp {
       ? ["rn_i131_sfc", "rn_i131_toa", "rn_iaea_screening", "rn_cs137_sfc"]
       : isOilModel
       ? ["oil_thickness_um", "oil_toa_hours", "oil_submerged_ppb", "oil_stranded_gm2"]
+      : isOceanModel
+      ? ["ocean_current", "ocean_sst", "ocean_ssh", "ocean_sss"]
       : ["wind10m", "pm25", "no2", "sconc_dust"];
     for (const fid of fallbacks) {
       const hit = vars.find((v) => v.id === fid);
@@ -1649,8 +1750,9 @@ class DustyApp {
     this.scalarLayer.setDomainOutline(modelIndex > 0);
     this.probe.setModelMeta(model);
 
-    const famKey = String(model.model_family || "").toLowerCase();
+    const famKey = this._getModelFamilyMeta(model).key;
     const isOilModel = famKey === "oil_spill";
+    const isOceanModel = famKey === "roms";
     if (this.dom.oilParticlesToggleBtn) {
       this.dom.oilParticlesToggleBtn.hidden = !isOilModel;
     }
@@ -1664,7 +1766,7 @@ class DustyApp {
       this.buildingsLayer.setModel(model);
     }
 
-    const isMicro = Number(model.resolution_m) <= 250;
+    const isMicro = famKey !== "roms" && famKey !== "oil_spill" && Number(model.resolution_m) <= 250;
     const map = this.mapEngine.map;
     if (fitView && model.grid) {
       const camExtra =
@@ -1689,7 +1791,7 @@ class DustyApp {
     this._populateVariables(vars);
 
     const isRnModel = famKey === "radionuclide";
-    const activeVarObj = this._resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel);
+    const activeVarObj = this._resolvePreferredVariable(vars, preferredVarId, isRnModel, isOilModel, isOceanModel);
     if (activeVarObj) {
       this.activeVariable = activeVarObj;
       this.probe.setVarConfig(activeVarObj);
@@ -1783,7 +1885,8 @@ class DustyApp {
       return { needsFit: false, fitDurationMs: 1000 };
     }
 
-    const isMicro = Number(model.resolution_m) <= 250;
+    const famKey = this._getModelFamilyMeta(model).key;
+    const isMicro = famKey !== "roms" && famKey !== "oil_spill" && Number(model.resolution_m) <= 250;
     const targetBearing = isMicro && this.showBuildings3D ? -15 : 0;
 
     if (typeof map.cameraForBounds === "function") {
@@ -2108,6 +2211,13 @@ class DustyApp {
           const ib = order.indexOf(b.id);
           return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
         });
+      } else if (cat.key === "ocean") {
+        const order = ["ocean_current", "ocean_sst", "ocean_ssh", "ocean_sss"];
+        groupVars.sort((a, b) => {
+          const ia = order.indexOf(a.id);
+          const ib = order.indexOf(b.id);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
       } else if (cat.key === "radionuclide") {
         const order = [
           "rn_i131_sfc",
@@ -2179,13 +2289,16 @@ class DustyApp {
     const v = this.activeModel.variables.find((item) => item.id === varId);
     if (!v) return;
 
-    const famLow = String((this.activeModel && this.activeModel.model_family) || "").toLowerCase();
+    const famLow = this._getModelFamilyMeta(this.activeModel).key;
     const isRnModel = famLow === "radionuclide" || this._isRnCategory(v.category);
     const isOilModel = famLow === "oil_spill" || this._isOilCategory(v.category);
+    const isOceanModel = famLow === "roms" || this._isOceanCategory(v.category);
     if (isRnModel) {
       this._preferredRnVarId = v.id;
     } else if (isOilModel) {
       this._preferredOilVarId = v.id;
+    } else if (isOceanModel) {
+      this._preferredOceanVarId = v.id;
     } else {
       this._preferredAtmoVarId = v.id;
     }
@@ -2618,6 +2731,23 @@ class DustyApp {
     }
   }
 
+  _getStreamlineField(timestep, model = this.activeModel) {
+    if (!timestep || !timestep.files) return null;
+    const famKey = model ? this._getModelFamilyMeta(model).key : "";
+    const oc = timestep.files["ocean_current"];
+    const wf = timestep.files["wind10m"];
+    if (famKey === "roms" && oc && oc.u && oc.v) {
+      return { entry: oc, vectorMode: "ocean" };
+    }
+    if (wf && wf.u && wf.v) {
+      return { entry: wf, vectorMode: "wind" };
+    }
+    if (oc && oc.u && oc.v) {
+      return { entry: oc, vectorMode: "ocean" };
+    }
+    return null;
+  }
+
   _isTimestepCached(timestep) {
     if (!timestep || !this.activeVariable || !this.scalarLayer) return false;
     const varFiles = timestep.files && timestep.files[this.activeVariable.id];
@@ -2625,9 +2755,9 @@ class DustyApp {
       return false;
     }
     if (this.showWindOverlay && this.windParticles) {
-      const windFiles = timestep.files && timestep.files["wind10m"];
-      if (windFiles && windFiles.u && windFiles.v) {
-        if (!this.windParticles.cache.has(windFiles.u) || !this.windParticles.cache.has(windFiles.v)) {
+      const sf = this._getStreamlineField(timestep, this.activeModel);
+      if (sf) {
+        if (!this.windParticles.cache.has(sf.entry.u) || !this.windParticles.cache.has(sf.entry.v)) {
           return false;
         }
       }
@@ -2656,7 +2786,7 @@ class DustyApp {
       const gridMeta = this.activeModel.grid;
       const activeVar = this.activeVariable;
       const varFiles = timestep.files[activeVar.id];
-      const windFiles = this.showWindOverlay ? timestep.files["wind10m"] : null;
+      const streamline = this.showWindOverlay ? this._getStreamlineField(timestep, this.activeModel) : null;
 
       if (varFiles && varFiles.scalar) {
         try {
@@ -2701,18 +2831,19 @@ class DustyApp {
       const allowWindTick = !isHighFreqPlay || (nowMs - (this._lastWindUpdateMs || 0) >= 90);
 
       if (this.showWindOverlay && allowWindTick) {
-        if (windFiles && windFiles.u && windFiles.v) {
+        if (streamline) {
+          const wf = streamline.entry;
           try {
             await Promise.all([
-              this.windParticles.loadBuffer(windFiles.u, windFiles, "u"),
-              this.windParticles.loadBuffer(windFiles.v, windFiles, "v"),
+              this.windParticles.loadBuffer(wf.u, wf, "u"),
+              this.windParticles.loadBuffer(wf.v, wf, "v"),
             ]);
             if (ticket !== this._timestepTicket) return;
             this._lastWindUpdateMs = performance.now();
-            await this.windParticles.setWindField(windFiles, gridMeta);
+            await this.windParticles.setWindField(wf, gridMeta, streamline.vectorMode);
           } catch (err) {
             if (ticket !== this._timestepTicket) return;
-            console.warn("[Dusty Earth] Failed to load wind field:", err);
+            console.warn("[Dusty Earth] Failed to load streamline vector field:", err);
           }
         } else {
           this.windParticles.stop();
@@ -2767,10 +2898,10 @@ class DustyApp {
         this.oilParticlesLayer.loadBuffer(opf.bin).catch(() => {});
       }
       if (k <= 3 && this.showWindOverlay) {
-        const wf = ts.files["wind10m"];
-        if (wf && wf.u && wf.v) {
-          this.windParticles.loadBuffer(wf.u, wf, "u").catch(() => {});
-          this.windParticles.loadBuffer(wf.v, wf, "v").catch(() => {});
+        const sf = this._getStreamlineField(ts, this.activeModel);
+        if (sf) {
+          this.windParticles.loadBuffer(sf.entry.u, sf.entry, "u").catch(() => {});
+          this.windParticles.loadBuffer(sf.entry.v, sf.entry, "v").catch(() => {});
         }
       }
     }
@@ -2784,19 +2915,23 @@ class DustyApp {
         if (this._preloadedNextTourKey !== key && nextModel.timesteps && nextModel.timesteps.length > 0) {
           this._preloadedNextTourKey = key;
           const nextTs0 = nextModel.timesteps[0];
-          const isNextRn = String(nextModel.model_family || "").toLowerCase() === "radionuclide";
-          const nextVar = this._resolvePreferredVariable(nextModel.variables || [], null, isNextRn);
+          const nextFamKey = this._getModelFamilyMeta(nextModel).key;
+          const nextVar = this._resolvePreferredVariable(
+            nextModel.variables || [],
+            null,
+            nextFamKey === "radionuclide",
+            nextFamKey === "oil_spill",
+            nextFamKey === "roms"
+          );
           if (nextTs0 && nextTs0.files) {
             const nvf = nextVar ? nextTs0.files[nextVar.id] : null;
             if (nvf && nvf.scalar) {
               this.scalarLayer.loadBuffer(nvf.scalar, nvf).catch(() => {});
             }
-            if (this.showWindOverlay && nextTs0.files["wind10m"]) {
-              const nwf = nextTs0.files["wind10m"];
-              if (nwf.u && nwf.v) {
-                this.windParticles.loadBuffer(nwf.u, nwf, "u").catch(() => {});
-                this.windParticles.loadBuffer(nwf.v, nwf, "v").catch(() => {});
-              }
+            const nsf = this._getStreamlineField(nextTs0, nextModel);
+            if (this.showWindOverlay && nsf) {
+              this.windParticles.loadBuffer(nsf.entry.u, nsf.entry, "u").catch(() => {});
+              this.windParticles.loadBuffer(nsf.entry.v, nsf.entry, "v").catch(() => {});
             }
           }
         }
@@ -2905,9 +3040,9 @@ class DustyApp {
       this.windParticles.setVisible(this.showWindOverlay);
       if (this.showWindOverlay && this.activeModel) {
         const currentTimestep = this.timeline.getCurrentTimestep();
-        if (currentTimestep) {
-          const wf = currentTimestep.files["wind10m"];
-          if (wf) this.windParticles.setWindField(wf, this.activeModel.grid);
+        const sf = this._getStreamlineField(currentTimestep, this.activeModel);
+        if (sf) {
+          this.windParticles.setWindField(sf.entry, this.activeModel.grid, sf.vectorMode);
         }
       }
     });
@@ -3254,6 +3389,12 @@ class DustyApp {
         case "I":
           e.preventDefault();
           this.toggleModelInfoModal();
+          break;
+        case "3":
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && this.dom.open3dBtn) {
+            e.preventDefault();
+            window.location.href = this.dom.open3dBtn.href;
+          }
           break;
       }
     });

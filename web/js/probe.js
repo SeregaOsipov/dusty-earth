@@ -282,14 +282,20 @@ export class WeatherProbe {
     if (windVec) {
       const [u, v] = windVec;
       const speed = Math.hypot(u, v);
-      let deg = (Math.atan2(-u, -v) * 180.0) / Math.PI;
+      const isOceanVec = Boolean(this.windParticles && this.windParticles.vectorMode === "ocean");
+      // Meteorological wind is reported "from" (-u, -v); ocean currents are reported flowing "toward" (+u, +v)
+      let deg = (isOceanVec ? Math.atan2(u, v) : Math.atan2(-u, -v)) * (180.0 / Math.PI);
       if (deg < 0) deg += 360.0;
 
       const cardinals = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
       const cardIdx = Math.round(deg / 22.5) % 16;
       const cardinal = cardinals[cardIdx];
 
-      this.windEl.innerHTML = `<span>💨 ${speed.toFixed(1)} m/s</span> <span style="color:var(--text-muted)">(${cardinal} ${deg.toFixed(0)}°)</span>`;
+      if (isOceanVec) {
+        this.windEl.innerHTML = `<span>🌀 ${speed.toFixed(2)} m/s</span> <span style="color:var(--text-muted)">(&rarr; ${cardinal} ${deg.toFixed(0)}°)</span>`;
+      } else {
+        this.windEl.innerHTML = `<span>💨 ${speed.toFixed(1)} m/s</span> <span style="color:var(--text-muted)">(${cardinal} ${deg.toFixed(0)}°)</span>`;
+      }
       this.windEl.style.display = "flex";
     } else {
       this.windEl.style.display = "none";

@@ -166,6 +166,37 @@ select.cycle-dropdown option {
   color: #f8fafc;
 }
 
+.brand-3d-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.18rem 0.56rem;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.brand-3d-btn:hover,
+.brand-3d-btn:focus-visible {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
+  outline: none;
+}
+
+.brand-3d-btn[hidden] {
+  display: none !important;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Right-Side Layer Dock (Windy Style Pills)                                  */
 /* -------------------------------------------------------------------------- */
