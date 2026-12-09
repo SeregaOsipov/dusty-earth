@@ -651,6 +651,9 @@ class DustyApp {
     if (this.dom.settingRnTourBtn) {
       this.dom.settingRnTourBtn.hidden = this._getTourPlaylist("radionuclide").length === 0;
     }
+    if (this.dom.settingOilTourBtn) {
+      this.dom.settingOilTourBtn.hidden = this._getTourPlaylist("oil_spill").length === 0;
+    }
 
     if (this.activeModel) {
       const updatedModel = updatedCycle.models.find((m) => m.id === this.activeModel.id);
@@ -787,16 +790,29 @@ class DustyApp {
   _getTourPlaylist(scope = "standard") {
     if (!this.activeCycle || !Array.isArray(this.activeCycle.models)) return [];
     const groups = this._groupModelsByFamily(this.activeCycle.models);
-    const ordered = [];
+    const filteredGroups = [];
     for (const grp of groups) {
       const k = grp.meta.key;
       const isRn = k === "radionuclide";
       const isOil = k === "oil_spill";
       if (scope === "radionuclide" && !isRn) continue;
       if (scope === "oil_spill" && !isOil) continue;
-      if (scope === "standard" && (isRn || isOil)) continue;
-      ordered.push(...grp.models);
+      if (scope === "standard" && isRn) continue;
+      filteredGroups.push(grp);
     }
+    if (scope === "standard") {
+      const tourBand = (k) => (k === "oil_spill" ? 2 : k === "roms" ? 1 : 0);
+      filteredGroups.sort((a, b) => {
+        const ba = tourBand(a.meta.key);
+        const bb = tourBand(b.meta.key);
+        if (ba !== bb) return ba - bb;
+        return (
+          (Number(b.models[0] && b.models[0].resolution_m) || 0) -
+          (Number(a.models[0] && a.models[0].resolution_m) || 0)
+        );
+      });
+    }
+    const ordered = filteredGroups.flatMap((grp) => grp.models);
     const playable = ordered.filter((m) => Array.isArray(m.timesteps) && m.timesteps.length >= 2);
     return playable.length > 0
       ? playable
@@ -1107,7 +1123,14 @@ class DustyApp {
     const fam = this._getModelFamilyMeta(model);
     banner.style.setProperty("--stage-color", fam.color);
     if (this.dom.tourBannerStep) {
-      const icon = scope === "radionuclide" ? "☢️" : scope === "oil_spill" ? "🛢️" : "🎬";
+      const icon =
+        scope === "radionuclide" || fam.key === "radionuclide"
+          ? "☢️"
+          : scope === "oil_spill" || fam.key === "oil_spill"
+          ? "🛢️"
+          : fam.key === "roms"
+          ? "🌊"
+          : "🎬";
       this.dom.tourBannerStep.textContent = `${icon} ${indexOneBased}/${totalCount}`;
     }
     if (this.dom.tourBannerTitle) {
@@ -2927,6 +2950,10 @@ class DustyApp {
             const nvf = nextVar ? nextTs0.files[nextVar.id] : null;
             if (nvf && nvf.scalar) {
               this.scalarLayer.loadBuffer(nvf.scalar, nvf).catch(() => {});
+            }
+            const nopf = nextTs0.files["oil_particles"];
+            if (nopf && nopf.bin && this.oilParticlesLayer) {
+              this.oilParticlesLayer.loadBuffer(nopf.bin).catch(() => {});
             }
             const nsf = this._getStreamlineField(nextTs0, nextModel);
             if (this.showWindOverlay && nsf) {
