@@ -13,11 +13,15 @@ export class OilParticlesLayer {
     this.mapEngine = mapEngine;
 
     this.visible = true;
-    this.currentData = null; // Float32Array [lon, lat, depth_m, state, mass_kg] * N
+    this.currentData = null; // Float32Array [lon, lat, depth_m, state, mass_kg (, origin_marker)] * N
     this.stride = 5;
     this.sourceCoords = null; // { lon, lat, label }
+    this.sarGeojson = null;
+    this.sarSlicksByMarker = new Map();
+    this.currentValidTimeMs = null;
     this.cache = new Map();
     this.inFlight = new Map();
+    this._sarCache = new Map();
     this.maxCacheEntries = 180;
   }
 
@@ -31,8 +35,17 @@ export class OilParticlesLayer {
   }
 
   setSourceMeta(oilMeta) {
+    this.sarSlicksByMarker.clear();
+    if (oilMeta && Array.isArray(oilMeta.sar_detections)) {
+      oilMeta.sar_detections.forEach((d) => {
+        if (d && Number.isFinite(Number(d.origin_marker))) {
+          this.sarSlicksByMarker.set(Number(d.origin_marker), d);
+        }
+      });
+    }
     if (
       oilMeta &&
+      oilMeta.mode !== "live_sar" &&
       Number.isFinite(Number(oilMeta.source_lon)) &&
       Number.isFinite(Number(oilMeta.source_lat))
     ) {
@@ -49,7 +62,24 @@ export class OilParticlesLayer {
   clearData() {
     this.currentData = null;
     this.sourceCoords = null;
+    this.sarGeojson = null;
+    this.sarSlicksByMarker.clear();
+    this.currentValidTimeMs = null;
     this.clear();
+  }
+
+  async loadSarPolygons(url) {
+    if (!url) return null;
+    if (this._sarCache.has(url)) {
+      return this._sarCache.get(url);
+    }
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch SAR polygons GeoJSON: ${res.status} (${url})`);
+    }
+    const fc = await res.json();
+    this._sarCache.set(url, fc);
+    return fc;
   }
 
   clear() {
@@ -91,16 +121,189 @@ export class OilParticlesLayer {
     return promise;
   }
 
-  async setFrame(particleEntry, oilMeta = null) {
+  async setFrame(particleEntry, oilMeta = null, sarPolygonsUrl = null, validTimeIso = null) {
     this.setSourceMeta(oilMeta);
+    this.currentValidTimeMs = validTimeIso ? Date.parse(validTimeIso) : null;
+
+    if (sarPolygonsUrl) {
+      try {
+        this.sarGeojson = await this.loadSarPolygons(sarPolygonsUrl);
+        if (this.sarGeojson && Array.isArray(this.sarGeojson.features)) {
+          this.sarGeojson.features.forEach((feat) => {
+            const props = feat && feat.properties;
+            if (props && Number.isFinite(Number(props.origin_marker))) {
+              const om = Number(props.origin_marker);
+              const existing = this.sarSlicksByMarker.get(om) || {};
+              this.sarSlicksByMarker.set(om, { ...props, ...existing });
+            }
+          });
+        }
+      } catch (err) {
+        console.warn("[Dusty Earth] Failed loading SAR polygons GeoJSON:", err);
+        this.sarGeojson = null;
+      }
+    } else {
+      this.sarGeojson = null;
+    }
+
     if (!particleEntry || !particleEntry.bin) {
       this.currentData = null;
-      this.clear();
+      this.render();
       return;
     }
     this.stride = Number(particleEntry.stride) || 5;
     this.currentData = await this.loadBuffer(particleEntry.bin);
     this.render();
+  }
+
+  _drawRingPath(ctx, ring) {
+    if (!Array.isArray(ring) || ring.length < 3) return false;
+    let moved = false;
+    for (let i = 0; i < ring.length; i++) {
+      const coord = ring[i];
+      if (!coord || coord.length < 2) continue;
+      const pt = this.mapEngine.project(Number(coord[0]), Number(coord[1]));
+      if (!moved) {
+        ctx.moveTo(pt.x, pt.y);
+        moved = true;
+      } else {
+        ctx.lineTo(pt.x, pt.y);
+      }
+    }
+    if (moved) ctx.closePath();
+    return moved;
+  }
+
+  _renderSarPolygons(ctx) {
+    if (!this.sarGeojson || !Array.isArray(this.sarGeojson.features)) return;
+    const zoom = typeof this.mapEngine.map.getZoom === "function" ? this.mapEngine.map.getZoom() : 7.0;
+
+    for (const feat of this.sarGeojson.features) {
+      if (!feat || !feat.geometry) continue;
+      const props = feat.properties || {};
+      const geom = feat.geometry;
+      const rings = [];
+      if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
+        if (geom.coordinates[0]) rings.push(geom.coordinates[0]);
+      } else if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
+        for (const poly of geom.coordinates) {
+          if (Array.isArray(poly) && poly[0]) rings.push(poly[0]);
+        }
+      }
+      if (rings.length === 0) continue;
+
+      const tsMs = props.slick_timestamp ? Date.parse(props.slick_timestamp) : NaN;
+      const isActive =
+        !Number.isFinite(tsMs) ||
+        !Number.isFinite(this.currentValidTimeMs) ||
+        tsMs <= this.currentValidTimeMs + 1800 * 1000;
+
+      ctx.save();
+      if (isActive) {
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.92)";
+        ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+        ctx.lineWidth = 1.5;
+      } else {
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.48)";
+        ctx.fillStyle = "rgba(148, 163, 184, 0.05)";
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([3, 3]);
+      }
+
+      ctx.beginPath();
+      let drewAny = false;
+      for (const ring of rings) {
+        if (this._drawRingPath(ctx, ring)) drewAny = true;
+      }
+      if (drewAny) {
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const om = props.origin_marker;
+      const metaRec = om != null ? this.sarSlicksByMarker.get(Number(om)) : null;
+      const bt = (props.backtrack_track && Array.isArray(props.backtrack_track) ? props.backtrack_track : null) ||
+        (metaRec && Array.isArray(metaRec.backtrack_track) ? metaRec.backtrack_track : null);
+
+      if (bt && bt.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(244, 114, 182, 0.88)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        bt.forEach((p, idx) => {
+          const pt = this.mapEngine.project(Number(p.lon), Number(p.lat));
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+        const originPt = this.mapEngine.project(Number(bt[bt.length - 1].lon), Number(bt[bt.length - 1].lat));
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(244, 114, 182, 0.92)";
+        ctx.beginPath();
+        ctx.arc(originPt.x, originPt.y, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (zoom >= 7.2 && Number.isFinite(Number(props.centroid_lon)) && Number.isFinite(Number(props.centroid_lat))) {
+        const cPt = this.mapEngine.project(Number(props.centroid_lon), Number(props.centroid_lat));
+        if (cPt.x >= 0 && cPt.y >= 0 && cPt.x <= window.innerWidth && cPt.y <= window.innerHeight) {
+          ctx.save();
+          ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.fillStyle = isActive ? "rgba(224, 242, 254, 0.95)" : "rgba(148, 163, 184, 0.75)";
+          ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
+          ctx.lineWidth = 2.5;
+          const lbl = `#${props.slick_id || ""}`;
+          ctx.strokeText(lbl, cPt.x + 6, cPt.y - 4);
+          ctx.fillText(lbl, cPt.x + 6, cPt.y - 4);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  _pointInRing(lon, lat, ring) {
+    if (!Array.isArray(ring) || ring.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = Number(ring[i][0]);
+      const yi = Number(ring[i][1]);
+      const xj = Number(ring[j][0]);
+      const yj = Number(ring[j][1]);
+      const intersect = (yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-18) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  sampleSarPolygonAt(lon, lat) {
+    if (!this.visible || !this.sarGeojson || !Array.isArray(this.sarGeojson.features)) {
+      return null;
+    }
+    for (const feat of this.sarGeojson.features) {
+      if (!feat || !feat.geometry) continue;
+      const g = feat.geometry;
+      let hit = false;
+      if (g.type === "Polygon" && Array.isArray(g.coordinates) && g.coordinates[0]) {
+        hit = this._pointInRing(lon, lat, g.coordinates[0]);
+      } else if (g.type === "MultiPolygon" && Array.isArray(g.coordinates)) {
+        for (const poly of g.coordinates) {
+          if (Array.isArray(poly) && poly[0] && this._pointInRing(lon, lat, poly[0])) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        const props = feat.properties || {};
+        const om = props.origin_marker;
+        const det = om != null ? this.sarSlicksByMarker.get(Number(om)) : null;
+        return det ? { ...props, ...det } : props;
+      }
+    }
+    return null;
   }
 
   render() {
@@ -109,6 +312,7 @@ export class OilParticlesLayer {
     if (!this.visible) return;
 
     const ctx = this.ctx;
+    this._renderSarPolygons(ctx);
     const data = this.currentData;
     const stride = this.stride || 5;
 
@@ -243,10 +447,13 @@ export class OilParticlesLayer {
       const d2 = dx * dx + dy * dy;
       if (d2 <= bestD2) {
         bestD2 = d2;
+        const originMarker = stride >= 6 ? Math.round(data[off + 5]) : null;
         best = {
           depth_m: data[off + 2],
           state: Math.round(data[off + 3]),
           mass_kg: data[off + 4],
+          origin_marker: originMarker,
+          sar_slick: originMarker !== null ? this.sarSlicksByMarker.get(originMarker) || null : null,
           distPx: Math.sqrt(d2),
         };
       }

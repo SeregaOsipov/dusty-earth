@@ -198,8 +198,14 @@ export class WeatherProbe {
     }
 
     const oilParcel = this.oilParticlesLayer ? this.oilParticlesLayer.sampleNearest(lon, lat) : null;
+    const sarPoly =
+      (!oilParcel || !oilParcel.sar_slick) &&
+      this.oilParticlesLayer &&
+      typeof this.oilParticlesLayer.sampleSarPolygonAt === "function"
+        ? this.oilParticlesLayer.sampleSarPolygonAt(lon, lat)
+        : null;
 
-    if (scalarVal === null && windVec === null && !isMicroMask && !rnBlankText && !oilParcel) {
+    if (scalarVal === null && windVec === null && !isMicroMask && !rnBlankText && !oilParcel && !sarPoly) {
       this.hide();
       return;
     }
@@ -275,6 +281,22 @@ export class WeatherProbe {
         this.scalarEl.textContent = `${this.scalarEl.textContent} · ${parcelTxt}`;
       } else {
         this.scalarEl.textContent = parcelTxt;
+        this.scalarEl.style.display = "block";
+      }
+    }
+
+    const sarSlick = (oilParcel && oilParcel.sar_slick) || sarPoly;
+    if (sarSlick) {
+      const rawTs = String(sarSlick.slick_timestamp || "");
+      const tsShort = rawTs.length >= 16 ? `${rawTs.slice(5, 16).replace("T", " ")}Z` : rawTs;
+      const confPct = Math.round(Number(sarSlick.machine_confidence || 0) * 100);
+      const areaKm2 = Number(sarSlick.area_km2 || 0).toFixed(2);
+      const attr = sarSlick.attribution_label || sarSlick.oil_type || "Sentinel-1 SAR";
+      const sarTxt = `🛰️ S1 SAR #${sarSlick.slick_id} (${tsShort} · ${confPct}% · ${areaKm2} km² · ${attr})`;
+      if (this.scalarEl.style.display === "block") {
+        this.scalarEl.textContent = `${this.scalarEl.textContent} · ${sarTxt}`;
+      } else {
+        this.scalarEl.textContent = sarTxt;
         this.scalarEl.style.display = "block";
       }
     }

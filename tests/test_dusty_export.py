@@ -781,6 +781,108 @@ def test_openoil_coregistration_and_particles() -> None:
         print("  -> Test 7 (OpenOil co-registration + particles.bin) PASSED.")
 
 
+def test_openoil_live_sar_polygons_and_stride6_origin_marker() -> None:
+    from datetime import datetime, timezone
+    import xarray as xr
+
+    with tempfile.TemporaryDirectory(prefix="dusty_sar_oil_") as tmpdir:
+        tmp = Path(tmpdir)
+        wrf_nc = create_synthetic_forecast(tmp / "primary_wrf.nc", nt=2, nx=16, ny=16)
+        oil_root = tmp / "oil_run"
+        derived_dir = oil_root / "derived" / "20261022_00"
+        derived_dir.mkdir(parents=True)
+
+        lats = np.arange(25.0, 25.2, 0.02, dtype=np.float64)
+        lons = np.arange(51.4, 51.6, 0.02, dtype=np.float64)
+        t_vals = np.array([
+            datetime(2026, 10, 22, 0, 0, tzinfo=timezone.utc).timestamp(),
+            datetime(2026, 10, 22, 1, 0, tzinfo=timezone.utc).timestamp(),
+        ], dtype=np.float64)
+        shape = (2, len(lats), len(lons))
+        thick = np.zeros(shape, dtype=np.float32)
+        thick[:, 3:5, 3:5] = 20.0
+
+        for sid, sname in (("ras_laffan", "Ras Laffan"), ("gulf_live_sar", "Live Sentinel-1 SAR Oil Spills")):
+            xr.Dataset(
+                {
+                    "oil_thickness_um": (("time", "lat", "lon"), thick, {"units": "um"}),
+                    "u10": (("time", "lat", "lon"), np.full(shape, 4.0, dtype=np.float32), {"units": "m s-1"}),
+                    "v10": (("time", "lat", "lon"), np.full(shape, -2.0, dtype=np.float32), {"units": "m s-1"}),
+                },
+                coords={
+                    "time": ("time", t_vals, {"units": "seconds since 1970-01-01 00:00:00", "calendar": "proleptic_gregorian"}),
+                    "lat": ("lat", lats, {"units": "degrees_north"}),
+                    "lon": ("lon", lons, {"units": "degrees_east"}),
+                },
+                attrs={
+                    "SCENARIO_ID": sid,
+                    "SCENARIO_NAME": sname,
+                    "OIL_TYPE": "QATAR MARINE",
+                    "DX": np.float32(2000.0 if sid == "gulf_live_sar" else 500.0),
+                    "DY": np.float32(2000.0 if sid == "gulf_live_sar" else 500.0),
+                },
+            ).to_netcdf(derived_dir / f"oil_derived_{sid}_20261022_00.nc")
+
+        xr.Dataset(
+            {
+                "lon": (("time", "particle"), np.array([[51.45, 51.55], [51.46, 51.56]], dtype=np.float32)),
+                "lat": (("time", "particle"), np.array([[25.05, 25.12], [25.06, 25.13]], dtype=np.float32)),
+                "depth_m": (("time", "particle"), np.zeros((2, 2), dtype=np.float32)),
+                "state": (("time", "particle"), np.array([[0, 0], [0, 2]], dtype=np.uint8)),
+                "mass_kg": (("time", "particle"), np.array([[100.0, 250.0], [90.0, 250.0]], dtype=np.float32)),
+                "origin_marker": (("particle",), np.array([0, 1], dtype=np.int32)),
+            },
+            coords={
+                "time": ("time", t_vals, {"units": "seconds since 1970-01-01 00:00:00", "calendar": "proleptic_gregorian"}),
+            },
+        ).to_netcdf(derived_dir / "oil_particles_gulf_live_sar_20261022_00.nc")
+
+        sar_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": "6001",
+                    "properties": {"origin_marker": 0, "slick_id": "6001", "slick_timestamp": "2026-10-22T00:00:00Z"},
+                    "geometry": {"type": "MultiPolygon", "coordinates": [[[[51.44, 25.04], [51.46, 25.04], [51.46, 25.06], [51.44, 25.06], [51.44, 25.04]]]]},
+                }
+            ],
+        }
+        (derived_dir / "sar_polygons_gulf_live_sar_20261022_00.geojson").write_text(json.dumps(sar_fc), encoding="utf-8")
+        (derived_dir / "qatar_oil_impact_gulf_live_sar_20261022_00.json").write_text(
+            json.dumps({
+                "scenario_id": "gulf_live_sar",
+                "mode": "live_sar",
+                "sar_detections": [{"origin_marker": 0, "slick_id": "6001"}],
+                "qatar_receptors": [],
+            }),
+            encoding="utf-8",
+        )
+
+        web_out = tmp / "portal"
+        mpath = export_forecast(
+            input_path=wrf_nc,
+            output_dir=web_out,
+            cycle_str="20261022_00",
+            oil_root=oil_root,
+            workers=2,
+        )
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        models = m["cycles"][0]["models"]
+        # oil_gulf_live_sar must sort ahead of oil_ras_laffan inside oil_spill family
+        assert [mod["id"] for mod in models] == ["primary_d01", "oil_gulf_live_sar", "oil_ras_laffan"]
+        sar_mod = models[1]
+        assert sar_mod["short_name"] == "🛰️ Live SAR"
+        assert sar_mod["sar_polygons_url"] == "cycles/20261022_00/oil_gulf_live_sar/sar_polygons.geojson"
+        assert (web_out / sar_mod["sar_polygons_url"]).is_file()
+        op_entry = sar_mod["timesteps"][0]["files"]["oil_particles"]
+        assert op_entry["stride"] == 6 and op_entry["count"] == 2
+        arr = np.frombuffer((web_out / op_entry["bin"]).read_bytes(), dtype="<f4").reshape(-1, 6)
+        assert arr.shape == (2, 6)
+        assert [int(round(arr[0, 5])), int(round(arr[1, 5]))] == [0, 1]
+        print("  -> Test 8 (Live SAR polygons + stride-6 origin_marker) PASSED.")
+
+
 def run_verification_test() -> None:
     print("======================================================================")
     print(" Running Dusty Earth Multi-Model Verification Suite")
@@ -792,6 +894,7 @@ def run_verification_test() -> None:
     test_incremental_bin_cache_reuse()
     test_roms_nested_multidomain_auto_zoom()
     test_openoil_coregistration_and_particles()
+    test_openoil_live_sar_polygons_and_stride6_origin_marker()
     print("======================================================================")
     print(" ALL VERIFICATION CHECKS PASSED (100% OK)")
     print("======================================================================")

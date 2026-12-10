@@ -1264,14 +1264,22 @@ class DustyApp {
 
     const groups = Array.from(groupsMap.values());
     groups.forEach((group) => {
-      group.models.sort((a, b) => (Number(b.resolution_m) || 0) - (Number(a.resolution_m) || 0));
+      group.models.sort((a, b) => {
+        if (a.id === "oil_gulf_live_sar") return -1;
+        if (b.id === "oil_gulf_live_sar") return 1;
+        return (Number(b.resolution_m) || 0) - (Number(a.resolution_m) || 0);
+      });
       const badgeCounts = new Map();
       group.models.forEach((m) => {
-        const b = String(m.badge || m.short_name || m.id || "");
+        const b = m.id === "oil_gulf_live_sar" ? "🛰️ Live SAR" : String(m.badge || m.short_name || m.id || "");
         badgeCounts.set(b, (badgeCounts.get(b) || 0) + 1);
       });
       group.chipLabels = new Map();
       group.models.forEach((m) => {
+        if (m.id === "oil_gulf_live_sar") {
+          group.chipLabels.set(m.id, "🛰️ Live SAR");
+          return;
+        }
         const b = String(m.badge || m.short_name || m.id || "");
         if ((badgeCounts.get(b) || 0) > 1) {
           const cleanName = String(m.name || m.id || "")
@@ -1322,6 +1330,9 @@ class DustyApp {
       return { name: site || "RN", res };
     }
     if (fam.key === "oil_spill") {
+      if (model && model.id === "oil_gulf_live_sar") {
+        return { name: "Live SAR", res };
+      }
       const rawName = String((model && model.name) || (model && model.id) || "");
       const site = rawName.includes("—")
         ? rawName.split("—")[1].replace(/\(.*?\)/g, "").trim()
@@ -2386,7 +2397,9 @@ class DustyApp {
   }
 
   _renderOilSitesPopover(meta) {
-    if (!this.dom.legendDock || !meta || !Array.isArray(meta.qatar_receptors)) {
+    const sarDetections = meta && Array.isArray(meta.sar_detections) ? meta.sar_detections : [];
+    const receptors = meta && Array.isArray(meta.qatar_receptors) ? meta.qatar_receptors : [];
+    if (!this.dom.legendDock || !meta || (receptors.length === 0 && sarDetections.length === 0)) {
       return null;
     }
     let pop = document.getElementById("oil-sites-popover");
@@ -2412,7 +2425,40 @@ class DustyApp {
         </div>`
       : "";
 
-    const rowsHtml = meta.qatar_receptors
+    const sarSectionHtml =
+      sarDetections.length > 0
+        ? `<div class="rn-sites-table-wrap" style="max-height: 170px; margin-bottom: 8px;">
+            <table class="rn-sites-table">
+              <thead>
+                <tr>
+                  <th>Sentinel-1 Slick</th>
+                  <th>Detected UTC</th>
+                  <th>Area km²</th>
+                  <th>Conf</th>
+                  <th>Attribution / Oil</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${sarDetections
+                  .map((d) => {
+                    const tsTxt = String(d.slick_timestamp || "").slice(5, 16).replace("T", " ") + "Z";
+                    const confPct = `${Math.round(Number(d.machine_confidence || 0) * 100)}%`;
+                    const btBadge = Array.isArray(d.backtrack_track) && d.backtrack_track.length >= 2 ? " ↩24h" : "";
+                    return `<tr class="rn-site-row" data-lat="${d.centroid_lat}" data-lon="${d.centroid_lon}" data-zoom="9.8" title="Zoom to SAR slick #${this._escapeHtml(String(d.slick_id))}">
+                      <td class="rn-site-name">#${this._escapeHtml(String(d.slick_id))}${btBadge}</td>
+                      <td class="rn-num">${this._escapeHtml(tsTxt)}</td>
+                      <td class="rn-num">${Number(d.area_km2 || 0).toFixed(2)}</td>
+                      <td class="rn-num">${confPct}</td>
+                      <td>${this._escapeHtml(d.attribution_label || d.oil_type || "")}</td>
+                    </tr>`;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : "";
+
+    const rowsHtml = receptors
       .map((s) => {
         const toaTxt = s.toa_h != null ? `T+${s.toa_h}h` : "None";
         const thTxt = s.peak_thickness_um > 0 ? this._formatCompactMetric(s.peak_thickness_um) : "0";
@@ -2450,7 +2496,12 @@ class DustyApp {
       })
       .join("");
 
-    const modeTxt = meta.backtrack ? "Backward SAR Backtrack" : `${meta.volume_m3 || "?"} m³ / ${meta.duration_hours || "?"} h`;
+    const modeTxt =
+      meta.mode === "live_sar"
+        ? `${sarDetections.length} Sentinel-1 SAR slick(s) · ${Number(meta.volume_m3 || 0).toFixed(0)} m³ est.`
+        : meta.backtrack
+        ? "Backward SAR Backtrack"
+        : `${meta.volume_m3 || "?"} m³ / ${meta.duration_hours || "?"} h`;
     pop.innerHTML = `
       <div class="rn-sites-head">
         <div>
@@ -2460,6 +2511,7 @@ class DustyApp {
         <button type="button" id="btn-oil-sites-close" class="rn-sites-close" aria-label="Close">&times;</button>
       </div>
       ${pillsHtml}
+      ${sarSectionHtml}
       <div class="rn-sites-table-wrap">
         <table class="rn-sites-table">
           <thead>
@@ -2488,12 +2540,13 @@ class DustyApp {
       tr.addEventListener("click", () => {
         const la = Number(tr.dataset.lat);
         const lo = Number(tr.dataset.lon);
+        const targetZoom = tr.dataset.zoom ? Number(tr.dataset.zoom) : 9.2;
         if (this.mapEngine && this.mapEngine.map && Number.isFinite(la) && Number.isFinite(lo)) {
           this.disableTourMode("oil-site-focus");
           this._runProgrammaticCamera(() => {
             this.mapEngine.map.easeTo({
               center: [lo, la],
-              zoom: Math.max(this.mapEngine.map.getZoom(), 9.2),
+              zoom: Math.max(this.mapEngine.map.getZoom(), Number.isFinite(targetZoom) ? targetZoom : 9.2),
               duration: 700,
             });
           }, 900);
@@ -2716,21 +2769,28 @@ class DustyApp {
           this.dom.legendDock.appendChild(oilEl);
         }
         const nSites = Array.isArray(oilMeta.qatar_receptors) ? oilMeta.qatar_receptors.length : 0;
+        const sarList = Array.isArray(oilMeta.sar_detections) ? oilMeta.sar_detections : [];
+        const isLiveSar = oilMeta.mode === "live_sar";
         const arr = oilMeta.first_qatar_arrival;
         const arrStr = arr ? `Qatar ${arr.site.split(" ")[0]} T+${arr.arrival_h}h` : "Offshore";
         const w = this._getOilWeatheringAtFrame(oilMeta);
         const budTxt = w
           ? `${arrStr} · Evap ${w.evap.toFixed(0)}% · Float ${w.float.toFixed(0)}% · Subm ${w.subm.toFixed(0)}%`
           : `${oilMeta.scenario_name || oilMeta.scenario_id}`;
+        const summaryTxt = isLiveSar ? `🛰️ ${sarList.length} S1 SAR slicks · ${budTxt}` : budTxt;
+        const hasPopover = nSites > 0 || sarList.length > 0;
+        const btnLabel = isLiveSar
+          ? `SAR & Intakes (${sarList.length}/${nSites}) ▾`
+          : `Qatar Intakes (${nSites}) ▾`;
         oilEl.innerHTML = `
-          <span class="legend-rn-text">${this._escapeHtml(budTxt)}</span>
+          <span class="legend-rn-text">${this._escapeHtml(summaryTxt)}</span>
           ${
-            nSites > 0
-              ? `<button type="button" id="btn-oil-sites" class="oil-sites-btn" aria-expanded="false">Qatar Intakes (${nSites}) ▾</button>`
+            hasPopover
+              ? `<button type="button" id="btn-oil-sites" class="oil-sites-btn" aria-expanded="false">${this._escapeHtml(btnLabel)}</button>`
               : ""
           }
         `;
-        if (nSites > 0) {
+        if (hasPopover) {
           this._renderOilSitesPopover(oilMeta);
           const oilBtn = oilEl.querySelector("#btn-oil-sites");
           if (oilBtn) {
@@ -2829,9 +2889,18 @@ class DustyApp {
       if (this.oilParticlesLayer) {
         const famKey = String(this.activeModel.model_family || "").toLowerCase();
         const opEntry = famKey === "oil_spill" ? timestep.files && timestep.files["oil_particles"] : null;
-        if (opEntry && opEntry.bin) {
+        const sarUrl =
+          famKey === "oil_spill"
+            ? this.activeModel.sar_polygons_url || (this.activeModel.oil_meta && this.activeModel.oil_meta.sar_polygons_url) || null
+            : null;
+        if (famKey === "oil_spill" && ((opEntry && opEntry.bin) || sarUrl)) {
           try {
-            await this.oilParticlesLayer.setFrame(opEntry, this.activeModel.oil_meta);
+            await this.oilParticlesLayer.setFrame(
+              opEntry || null,
+              this.activeModel.oil_meta,
+              sarUrl,
+              timestep.valid_time
+            );
             if (ticket !== this._timestepTicket) return;
           } catch (err) {
             if (ticket !== this._timestepTicket) return;

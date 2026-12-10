@@ -675,10 +675,14 @@ def _discover_models(
                     extra_meta["oil_meta"] = om_fb
 
                 particles_cand = of.parent / f"oil_particles_{sid}_{cycle_id}.nc"
+                sar_poly_cand = of.parent / f"sar_polygons_{sid}_{cycle_id}.geojson"
+                if sar_poly_cand.is_file():
+                    extra_meta["_sar_polygons_src"] = str(sar_poly_cand)
+                short_disp = "🛰️ Live SAR" if sid == "gulf_live_sar" else f"🛢️ {sname} {badge}"
                 specs.append(ModelSourceSpec(
                     id=f"oil_{sid}",
                     name=f"Oil Spill — {sname} ({badge})",
-                    short_name=f"🛢️ {sname} {badge}",
+                    short_name=short_disp,
                     badge=badge,
                     model_family="oil_spill",
                     resolution_m=res_m,
@@ -716,6 +720,7 @@ def _discover_models(
     specs.sort(
         key=lambda s: (
             2 if s.model_family == "oil_spill" else (1 if s.model_family == "radionuclide" else 0),
+            0 if s.id == "oil_gulf_live_sar" else 1,
             -s.resolution_m,
             s.id,
         )
@@ -798,7 +803,11 @@ def _export_oil_particle_frames(
     cycle_dt: datetime,
     timesteps_results: List[Dict[str, Any]],
 ) -> None:
-    """Export per-timestep packed Float32 Lagrangian particle buffers `[lon, lat, depth_m, state, mass_kg]`."""
+    """
+    Export per-timestep packed Float32 Lagrangian particle buffers:
+      - 5-column stride (`[lon, lat, depth_m, state, mass_kg]`) for preparedness runs
+      - 6-column stride (`[..., origin_marker]`) when multi-spill SAR provenance is present.
+    """
     with open_dataset_safe(particles_file) as pds:
         p_dts = extract_timestamps(pds, fallback_start=cycle_dt, file_index=0)
         p_secs = np.asarray([(t - cycle_dt).total_seconds() for t in p_dts], dtype=np.float64)
@@ -807,9 +816,12 @@ def _export_oil_particle_frames(
         dep_arr = np.asarray(pds["depth_m"].values, dtype=np.float32) if "depth_m" in pds else np.zeros_like(lon_arr)
         st_arr = np.asarray(pds["state"].values, dtype=np.uint8)
         mass_arr = np.asarray(pds["mass_kg"].values, dtype=np.float32) if "mass_kg" in pds else np.ones_like(lon_arr)
+        has_origin = "origin_marker" in pds
+        origin_arr = np.asarray(pds["origin_marker"].values, dtype=np.float32) if has_origin else None
 
     if len(p_secs) == 0:
         return
+    stride = 6 if has_origin else 5
     part_dir = out_dir / "cycles" / cycle_id / model_id / "oil_particles"
     part_dir.mkdir(parents=True, exist_ok=True)
 
@@ -827,19 +839,23 @@ def _export_oil_particle_frames(
         rel_path = f"cycles/{cycle_id}/{model_id}/oil_particles/s{lead_s:06d}.bin"
         out_fp = out_dir / rel_path
         if cnt > 0:
-            packed = np.column_stack([
+            cols = [
                 lo_row[valid],
                 la_row[valid],
                 dep_arr[t_idx][valid],
                 st_row[valid].astype(np.float32),
                 mass_arr[t_idx][valid],
-            ]).astype("<f4", copy=False)
+            ]
+            if origin_arr is not None:
+                orig_slice = origin_arr[valid] if origin_arr.ndim == 1 else origin_arr[t_idx][valid]
+                cols.append(orig_slice.astype(np.float32, copy=False))
+            packed = np.column_stack(cols).astype("<f4", copy=False)
             packed.tofile(out_fp)
         else:
-            np.empty((0, 5), dtype="<f4").tofile(out_fp)
+            np.empty((0, stride), dtype="<f4").tofile(out_fp)
         ts.setdefault("files", {})["oil_particles"] = {
             "bin": rel_path,
-            "stride": 5,
+            "stride": stride,
             "count": cnt,
         }
 
@@ -1400,6 +1416,16 @@ def export_forecast(
         }
         if sp.extra_meta:
             model_entry.update(sp.extra_meta)
+        sar_src_raw = model_entry.pop("_sar_polygons_src", None)
+        if sar_src_raw and Path(sar_src_raw).is_file():
+            model_dir = out_dir / "cycles" / cycle_id / sp.id
+            model_dir.mkdir(parents=True, exist_ok=True)
+            dst_sar = model_dir / "sar_polygons.geojson"
+            shutil.copy2(str(sar_src_raw), str(dst_sar))
+            rel_sar = f"cycles/{cycle_id}/{sp.id}/sar_polygons.geojson"
+            model_entry["sar_polygons_url"] = rel_sar
+            if isinstance(model_entry.get("oil_meta"), dict):
+                model_entry["oil_meta"]["sar_polygons_url"] = rel_sar
 
         if sp.static_file is not None and sp.static_file.exists():
             try:
@@ -1434,6 +1460,7 @@ def export_forecast(
         models_meta.sort(
             key=lambda m: (
                 2 if m.get("model_family") == "oil_spill" else (1 if m.get("model_family") == "radionuclide" else 0),
+                0 if m.get("id") == "oil_gulf_live_sar" else 1,
                 -float(m.get("resolution_m") or 0.0),
                 str(m.get("id") or ""),
             )
